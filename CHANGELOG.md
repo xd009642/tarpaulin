@@ -3,6 +3,11 @@
 From 2019 onwards, all notable changes to tarpaulin will be documented in this
 file.
 
+## [0.38.0] 2026-12-06
+### Changed
+- Use `RUSTC_WORKSPACE_WRAPPER` to ensure LLVM coverage instrumentation is only generated for workspace
+crates. This reduces memory usage, speeds up compilation and speeds up tarpaulin altogether.
+
 ## [0.37.6] 2026-11-05
 ### Changed
 - Prevent value injection by grouping arguments to cargo like `--package=p` instead of `--package p` 
