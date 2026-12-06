@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use tracing::{info, warn};
 
+pub(super) const ACTIVE_WRAPPER_ENV: &str = "__TARPAULIN_ACTIVE_WRAPPER";
+
 #[derive(Debug, Default)]
 pub struct CargoConfigFields {
     pub rust_doc_flags: Vec<String>,
@@ -130,6 +132,18 @@ pub(super) fn configure_coverage_wrapper(
     }
     let cargo_config =
         cargo_config2::Config::load_with_cwd(config.root()).map_err(io::Error::other)?;
+    let configured_wrapper = cargo_config.build.rustc_wrapper.as_deref();
+    let active_wrapper = env::var_os(ACTIVE_WRAPPER_ENV);
+    // Nested coverage runs replace the outer Tarpaulin wrapper. Chaining to
+    // it would make it read itself as the previous wrapper and recurse.
+    let previous_wrapper = match (configured_wrapper, active_wrapper.as_deref()) {
+        (Some(configured), Some(active)) if configured == Path::new(active) => {
+            env::var("__TARPAULIN_PREVIOUS_WRAPPER").unwrap_or_default()
+        }
+        (configured, _) => configured
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
     let directories: Vec<_> = metadata
         .packages
         .iter()
@@ -157,16 +171,13 @@ pub(super) fn configure_coverage_wrapper(
     );
     result.local_packages_file = Some(packages_file);
     info!("Using RUSTC_WRAPPER for local-package coverage");
+    result
+        .env_vars
+        .insert(ACTIVE_WRAPPER_ENV.into(), executable.clone());
     result.env_vars.insert("RUSTC_WRAPPER".into(), executable);
-    result.env_vars.insert(
-        "__TARPAULIN_PREVIOUS_WRAPPER".into(),
-        cargo_config
-            .build
-            .rustc_wrapper
-            .as_ref()
-            .map(|path| path.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-    );
+    result
+        .env_vars
+        .insert("__TARPAULIN_PREVIOUS_WRAPPER".into(), previous_wrapper);
     result.env_vars.insert(
         "__TARPAULIN_COVERAGE_FLAGS".into(),
         super::llvm_coverage_rustflag().trim().into(),

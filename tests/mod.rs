@@ -33,6 +33,97 @@ mod test_types;
 mod utils;
 mod workspaces;
 
+/// A Tarpaulin run inside an instrumented test must preserve the user wrapper
+/// and instrument its own project without chaining back to the outer Tarpaulin.
+#[test]
+#[cfg(ptrace_supported)]
+fn llvm_cli_preserves_user_wrapper_in_nested_run() {
+    use nix::sys::signal::{Signal, killpg};
+    use nix::unistd::Pid;
+    use std::os::unix::{fs::PermissionsExt, process::CommandExt};
+
+    let binary = Path::new(env!("CARGO_BIN_EXE_cargo-tarpaulin"));
+    let scratch = tempfile::tempdir_in(binary.parent().expect("Tarpaulin binary has a parent"))
+        .expect("create nested coverage fixture");
+    let root = scratch.path().canonicalize().expect("resolve fixture path");
+    let nested_binary = root.join("nested-tarpaulin");
+    fs::hard_link(binary, &nested_binary).expect("give nested Tarpaulin a distinct path");
+    let project = root.join("project");
+    let nested = root.join("nested");
+    for (name, directory) in [("project", &project), ("nested", &nested)] {
+        fs::create_dir_all(directory.join("src")).expect("create fixture source directory");
+        fs::write(
+            directory.join("Cargo.toml"),
+            format!(
+                "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\n[workspace]\n"
+            ),
+        )
+        .expect("write fixture manifest");
+    }
+    fs::write(
+        project.join("src/lib.rs"),
+        r#"
+#[test]
+fn run_nested_coverage() {
+    let status = std::process::Command::new(std::env::var_os("NESTED_TARPAULIN").expect("nested binary"))
+        .args(["tarpaulin", "--engine", "llvm", "--no-run", "--offline", "--ignore-config"])
+        .current_dir("../nested")
+        .status().expect("run nested Tarpaulin");
+    assert!(status.success());
+}
+"#,
+    )
+    .expect("write outer test");
+    fs::write(nested.join("src/lib.rs"), "pub fn answer() -> u32 { 42 }\n")
+        .expect("write nested source");
+    let wrapper = root.join("user-wrapper");
+    let log = root.join("wrapper.log");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$WRAPPER_LOG\"\nexec \"$@\"\n",
+    )
+    .expect("write compiler wrapper");
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))
+        .expect("make compiler wrapper executable");
+
+    let mut child = Command::new(binary)
+        .args([
+            "tarpaulin",
+            "--engine",
+            "llvm",
+            "--offline",
+            "--ignore-config",
+            "--timeout",
+            "30",
+        ])
+        .current_dir(project)
+        .env("NESTED_TARPAULIN", nested_binary)
+        .env("TMPDIR", &root)
+        .env("RUSTC_WRAPPER", wrapper)
+        .env("WRAPPER_LOG", &log)
+        .env_remove("RUSTFLAGS")
+        .env_remove("CARGO_ENCODED_RUSTFLAGS")
+        .process_group(0)
+        .spawn()
+        .expect("start outer Tarpaulin");
+    let group = Pid::from_raw(i32::try_from(child.id()).expect("child PID fits in pid_t"));
+    let status = child.wait().expect("wait for outer Tarpaulin");
+    if !status.success() {
+        // The outer test timeout kills the test binary. Kill its remaining
+        // descendants so a looping compiler wrapper cannot survive.
+        let _ = killpg(group, Signal::SIGKILL);
+    }
+    assert!(status.success(), "outer Tarpaulin exited with {status}");
+
+    let log = fs::read_to_string(log).expect("read compiler wrapper log");
+    assert!(
+        log.lines()
+            .any(|line| line.contains("--crate-name nested")
+                && line.contains("-Cinstrument-coverage")),
+        "the user wrapper must receive an instrumented nested compilation: {log}"
+    );
+}
+
 /// Local dependency coverage must survive moving a crate outside the workspace.
 /// User wrappers remain chained; unrelated nested builds can clear our flags.
 /// Toggling --instrument-all must rebuild registry crates with the chosen policy.
