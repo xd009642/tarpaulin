@@ -1,6 +1,6 @@
 [package]
 name = "cargo-tarpaulin"
-version = "0.38.0"
+version = "0.38.1"
 authors = ["Daniel McKenna <danielmckenna93@gmail.com>"]
 description = "Cargo-Tarpaulin is a tool to determine code coverage achieved via tests"
 repository = "https://github.com/xd009642/tarpaulin"
@@ -63,7 +63,7 @@ tempfile = "3"
 
 [target.'cfg(all(target_os = "linux", any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")))'.dependencies]
 libc = "0.2.184"
-nix = {version = "0.31.3", default-features = false, features = ["sched", "signal", "ptrace", "personality"]}
+nix = {version = "0.32.0", default-features = false, features = ["sched", "signal", "ptrace", "personality"]}
 num_cpus = "1.17.0"
 procfs = "0.18"
 

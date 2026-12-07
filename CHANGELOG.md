@@ -3,6 +3,10 @@
 From 2019 onwards, all notable changes to tarpaulin will be documented in this
 file.
 
+## [0.38.1] 2026-12-07
+### Changed
+- Revert change that caused Tarpaulin to only build on 1.100.x rust.
+
 ## [0.38.0] 2026-12-06
 ### Changed
 - Use `RUSTC_WORKSPACE_WRAPPER` to ensure LLVM coverage instrumentation is only generated for workspace

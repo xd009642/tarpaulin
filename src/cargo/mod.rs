@@ -25,9 +25,10 @@ mod config_file;
 
 const BUILD_PROFRAW: &str = "build_rs_cov.profraw";
 
-pub(crate) const COVERAGE_WRAPPER_ENV: [&str; 5] = [
+pub(crate) const COVERAGE_WRAPPER_ENV: [&str; 6] = [
     "RUSTC_WORKSPACE_WRAPPER",
     "RUSTC_WRAPPER",
+    config_file::ACTIVE_WRAPPER_ENV,
     "__TARPAULIN_COVERAGE_FLAGS",
     "__TARPAULIN_PREVIOUS_WRAPPER",
     "__TARPAULIN_LOCAL_PACKAGES_FILE",
