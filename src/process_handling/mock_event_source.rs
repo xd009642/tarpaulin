@@ -1,7 +1,7 @@
-use crate::Config;
 use crate::RunError;
 use crate::process_handling::event_source::*;
 use crate::statemachine::TestState;
+use crate::{Config, LineAnalysis};
 use libc::c_long;
 use nix::sys::signal::Signal;
 use nix::sys::wait::{WaitPidFlag, WaitStatus};
@@ -9,10 +9,11 @@ use nix::unistd::Pid;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::path::PathBuf;
 
 /// One logical step in a thread's execution.
 /// Each Step produces a WaitStatus once the thread is continued/stepped to it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 #[allow(dead_code)]
 pub enum ThreadStep {
     /// Nothing happens in this step (can also use this before the TID has started)
@@ -28,13 +29,13 @@ pub enum ThreadStep {
     /// Thread clones a new thread with given child pid
     Clone(Pid),
     /// Thread execs a new process (follow-exec scenario)
-    Exec(Pid),
+    Exec(ExecImage, u64),
     /// Thread has forked a child process
     Fork(Pid),
 }
 
 /// Describes one thread's complete execution sequence.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ThreadScenario {
     pub pid: Pid,
     pub steps: VecDeque<ThreadStep>,
@@ -128,6 +129,11 @@ impl MockBuilder {
         self
     }
 
+    pub fn exec(mut self, image: ExecImage, offset: u64) -> Self {
+        self.push_step(ThreadStep::Exec(image, offset));
+        self
+    }
+
     pub fn delay(self) -> Self {
         self.noop()
     }
@@ -177,6 +183,10 @@ struct ProcessState {
     state: PidState,
     parent: Option<Pid>,
     instruction_pointer: u64,
+    exec_image: Option<ExecImage>,
+    offset: u64,
+    // Exec replaces the address space, even if the new image reuses the same addresses.
+    private_memory: Option<HashMap<u64, c_long>>,
     /// Steps that have fired but not yet drained by next_events
     pending_wait: Option<WaitStatus>,
     /// Event data returned by ptrace for fork/clone/exec events.
@@ -255,6 +265,9 @@ impl MockEventSource {
                     state,
                     parent,
                     instruction_pointer: 0,
+                    exec_image: None,
+                    offset: 0,
+                    private_memory: None,
                     pending_wait: None,
                     pending_event_data: None,
                 },
@@ -300,9 +313,18 @@ impl MockEventSource {
                     nix::libc::PTRACE_EVENT_CLONE as i32,
                 ));
             }
-            ThreadStep::Exec(new_pid) => {
+            ThreadStep::Exec(image, offset) => {
+                let mut memory = HashMap::new();
+                if let ExecImage::Project(map) = &image {
+                    for address in map.all_traces().flat_map(|trace| &trace.address) {
+                        memory.insert(crate::breakpoint::align_address(address + offset), 0);
+                    }
+                }
+                proc.private_memory = Some(memory);
+                proc.exec_image = Some(image);
+                proc.offset = offset;
                 proc.state = PidState::Stopped;
-                proc.pending_event_data = Some(new_pid.as_raw().into());
+                proc.pending_event_data = Some(pid.as_raw().into());
                 proc.pending_wait = Some(WaitStatus::PtraceEvent(
                     pid,
                     Signal::SIGTRAP,
@@ -403,8 +425,22 @@ impl EventSource for MockEventSource {
         Ok(())
     }
 
-    fn get_offset(&self, _pid: Pid, _config: &Config) -> u64 {
-        0 // no ASLR in tests
+    fn exec_image(
+        &self,
+        pid: Pid,
+        _analysis: &HashMap<PathBuf, LineAnalysis>,
+        _config: &Config,
+    ) -> ExecImage {
+        self.inner
+            .borrow_mut()
+            .processes
+            .get_mut(&pid)
+            .and_then(|proc| proc.exec_image.take())
+            .unwrap_or(ExecImage::Unavailable)
+    }
+
+    fn get_offset(&self, pid: Pid, _config: &Config) -> u64 {
+        self.inner.borrow().processes[&pid].offset
     }
 
     fn trace_children(&self, _pid: Pid) -> nix::Result<()> {
@@ -449,10 +485,10 @@ impl EventSource for MockEventSource {
     fn get_event_data(&self, pid: Pid) -> nix::Result<c_long> {
         println!("Get event data(pid={})", pid);
         self.inner
-            .borrow_mut()
+            .borrow()
             .processes
-            .get_mut(&pid)
-            .and_then(|p| p.pending_event_data.take())
+            .get(&pid)
+            .and_then(|p| p.pending_event_data)
             .ok_or(nix::errno::Errno::EINVAL)
     }
 
@@ -531,6 +567,14 @@ impl EventSource for MockEventSource {
         inner
             .action_log
             .push(TraceAction::WriteAddress(pid, addr, data));
+        if let Some(memory) = inner
+            .processes
+            .get_mut(&pid)
+            .and_then(|p| p.private_memory.as_mut())
+        {
+            memory.insert(addr, data);
+            return Ok(());
+        }
         // Track whether this is setting or clearing a breakpoint.
         let data_bits = data as u64;
         let is_breakpoint_write = (0..=(64 - crate::breakpoint::BREAKPOINT_INSTRUCTION_SIZE * 8))
@@ -555,8 +599,10 @@ impl EventSource for MockEventSource {
         println!("Read address(pid={}), {}", pid, addr);
         let mut inner = self.inner.borrow_mut();
         inner.action_log.push(TraceAction::ReadAddress(pid, addr));
-        inner
-            .image
+        inner.processes[&pid]
+            .private_memory
+            .as_ref()
+            .unwrap_or(&inner.image)
             .get(&addr)
             .copied()
             .map(Ok)
@@ -645,7 +691,7 @@ mod tests {
 
         let test_handle = TestHandle::Id(Pid::from_raw(100));
         let analysis = HashMap::new();
-        let config = Config::default();
+        let config = Config::with_manifest("Cargo.toml".into());
         let (mut test_state, mut linux_data) =
             create_state_machine(test_handle, &mut tracemap, &analysis, &config, &None);
 

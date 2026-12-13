@@ -2,9 +2,8 @@ use crate::TestHandle;
 use crate::breakpoint::*;
 use crate::config::Config;
 use crate::errors::RunError;
-use crate::generate_tracemap;
-use crate::process_handling::event_source::EventSource;
 use crate::process_handling::event_source::PtraceEventSource;
+use crate::process_handling::event_source::{EventSource, ExecImage};
 use crate::source_analysis::LineAnalysis;
 use crate::statemachine::*;
 use nix::Error as NixErr;
@@ -12,7 +11,6 @@ use nix::errno::Errno;
 use nix::sys::signal::Signal;
 use nix::sys::wait::*;
 use nix::unistd::Pid;
-use procfs::process::*;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeBounds;
 use std::path::PathBuf;
@@ -198,7 +196,8 @@ impl<'a> StateData for LinuxData<'a> {
                     Some(tm) => tm,
                     None => self.traces,
                 };
-                let event = TraceEvent::new_from_wait(status, offset, traces);
+                let event =
+                    TraceEvent::new_from_wait(status, offset, traces, self.event_source.as_ref());
                 log.push_trace(event);
             }
             let step = status.pid().and_then(|pid| self.pending_steps.remove(&pid));
@@ -437,7 +436,7 @@ impl<'a> LinuxData<'a> {
         self.processes.get_mut(&parent)
     }
 
-    fn get_active_trace_map(&mut self, pid: Pid) -> Option<&TraceMap> {
+    fn get_active_trace_map(&self, pid: Pid) -> Option<&TraceMap> {
         let parent = self.get_parent(pid)?;
         let process = self.processes.get(&parent)?;
         Some(process.traces.as_ref().unwrap_or(self.traces))
@@ -517,36 +516,22 @@ impl<'a> LinuxData<'a> {
         pid: Pid,
     ) -> Result<(TestState, TracerAction<ProcessInfo>), RunError> {
         trace!("Handling process exec");
-        let res = Ok((TestState::wait_state(), TracerAction::Continue(pid.into())));
-
-        if let Ok(proc) = Process::new(pid.into()) {
-            let exe = match proc.exe() {
-                Ok(e) if !e.starts_with(self.config.target_dir()) => {
-                    return Ok((TestState::wait_state(), TracerAction::Detach(pid.into())));
-                }
-                Ok(e) => e,
-                _ => return Ok((TestState::wait_state(), TracerAction::Detach(pid.into()))),
-            };
-            match generate_tracemap(&exe, self.analysis, self.config) {
-                Ok(tm) if !tm.is_empty() => match self.init_process(pid, Some(tm)) {
-                    Ok(tp) => {
-                        self.processes.insert(pid, tp);
-                        Ok((TestState::wait_state(), TracerAction::Continue(pid.into())))
-                    }
-                    Err(e) => {
-                        error!("Failed to init process (attempting continue): {}", e);
-                        res
-                    }
-                },
-                _ => {
-                    trace!("Failed to create trace map for executable, continuing");
-                    res
-                }
+        match self
+            .event_source
+            .exec_image(pid, self.analysis, self.config)
+        {
+            ExecImage::External => {
+                return Ok((TestState::wait_state(), TracerAction::Detach(pid.into())));
             }
-        } else {
-            trace!("Failed to get process info from PID");
-            res
+            ExecImage::Project(map) if !map.is_empty() => match self.init_process(pid, Some(map)) {
+                Ok(process) => {
+                    self.processes.insert(pid, process);
+                }
+                Err(e) => error!("Failed to init process (attempting continue): {e}"),
+            },
+            _ => {}
         }
+        Ok((TestState::wait_state(), TracerAction::Continue(pid.into())))
     }
 
     fn handle_ptrace_event(
@@ -804,7 +789,7 @@ mod tests {
             source.continue_pid(self.parent_pid, None).unwrap();
 
             let analysis = HashMap::new();
-            let mut config = Config::default();
+            let mut config = Config::with_manifest("Cargo.toml".into());
             config.follow_exec = true;
             config.count = self.count;
             let test_handle = TestHandle::Id(self.parent_pid);
@@ -853,6 +838,70 @@ mod tests {
 
         fn actions(&self) -> Vec<TraceAction> {
             self.source.action_log()
+        }
+    }
+
+    /// A followed exec may map a different source line over a live parent breakpoint.
+    #[test]
+    fn exec_uses_the_new_image_and_offset() {
+        let mut child = TraceMap::new();
+        child.add_trace(Path::new("src/child.rs"), Trace::new(7, [8].into(), 1));
+        let source = MockEventSource::build()
+            .process(100)
+            .signal(Signal::SIGTRAP)
+            .fork_child(101)
+            .delay()
+            .delay()
+            .delay()
+            .delay()
+            .delay()
+            .delay()
+            .breakpoint(4104)
+            .exit(0)
+            .process(101)
+            .parent(100)
+            .delay()
+            .signal(Signal::SIGSTOP)
+            .exec(ExecImage::Project(child), 4096)
+            .breakpoint(4104)
+            .exit(0)
+            .finish();
+
+        let result = LinuxSimulation::new(100, source).with_trace(4104, 5).run();
+        assert_eq!(result.covered_hits(8), 1);
+        assert_eq!(result.covered_hits(4104), 1);
+    }
+
+    /// Unrelated executables detach, but a missing process or empty map allows continuation.
+    #[test]
+    fn exec_without_instrumentation() {
+        for (image, detach) in [
+            (ExecImage::External, true),
+            (ExecImage::Unavailable, false),
+            (ExecImage::Project(TraceMap::new()), false),
+        ] {
+            let source = MockEventSource::build()
+                .process(100)
+                .signal(Signal::SIGTRAP)
+                .fork_child(101)
+                .delay()
+                .delay()
+                .delay()
+                .exit(0)
+                .process(101)
+                .parent(100)
+                .delay()
+                .signal(Signal::SIGSTOP)
+                .exec(image, 0)
+                .exit(0)
+                .finish();
+            let result = LinuxSimulation::new(100, source).run();
+            assert_eq!(
+                result
+                    .actions()
+                    .contains(&TraceAction::DetachChild(Pid::from_raw(101))),
+                detach
+            );
         }
     }
 

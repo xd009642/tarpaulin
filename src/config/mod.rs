@@ -216,12 +216,18 @@ fn default_test_timeout() -> Duration {
 
 impl Default for Config {
     fn default() -> Config {
+        Self::with_manifest(default_manifest())
+    }
+}
+
+impl Config {
+    pub(crate) fn with_manifest(manifest: PathBuf) -> Config {
         Config {
             name: String::new(),
             command: Mode::Test,
             command_explicit: false,
             run_types: vec![],
-            manifest: default_manifest(),
+            manifest,
             config: None,
             root: Default::default(),
             run_ignored: false,
