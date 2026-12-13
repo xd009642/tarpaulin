@@ -59,13 +59,13 @@ impl EventWrapper {
 
 #[derive(Clone, Default, Eq, PartialEq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct TraceEvent {
-    pid: Option<i64>,
-    child: Option<i64>,
-    signal: Option<String>,
-    addr: Option<u64>,
-    return_val: Option<i64>,
+    pub(crate) pid: Option<i64>,
+    pub(crate) child: Option<i64>,
+    pub(crate) signal: Option<String>,
+    pub(crate) addr: Option<u64>,
+    pub(crate) return_val: Option<i64>,
     location: Option<Location>,
-    description: String,
+    pub(crate) description: String,
 }
 
 impl TraceEvent {
