@@ -248,7 +248,6 @@ mod captures {
 
     /// The original main enters exec. Only the replacement can print line 6.
     #[test]
-    #[ignore = "root exit discards its exec image"]
     fn replacement_coverage_survives_root_exit() {
         let result = replace();
         assert_eq!(hits(&result, 9), 1);
