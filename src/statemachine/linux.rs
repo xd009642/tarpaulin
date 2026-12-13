@@ -36,6 +36,9 @@ pub struct LinuxData<'a> {
     event_log: &'a Option<EventLog>,
     /// Instrumentation points in code with associated coverage data
     traces: &'a mut TraceMap,
+    /// Merging these into the live root map would credit later root hits to
+    /// unrelated lines at the same link address in a replaced image.
+    replaced_images: TraceMap,
     /// Source analysis, needed in case we need to follow any executables
     analysis: &'a HashMap<PathBuf, LineAnalysis>,
     /// Processes we're tracing
@@ -158,7 +161,7 @@ impl<'a> StateData for LinuxData<'a> {
                     self.traces.merge(tm);
                 }
             }
-            Ok(Some(TestState::End(ec)))
+            Ok(Some(self.finish(ec)))
         } else {
             Ok(None)
         }
@@ -294,7 +297,7 @@ impl<'a> StateData for LinuxData<'a> {
                     trace!("Exited {:?} parent {:?}", child, self.parent);
                     if child == &self.parent {
                         if self.processes.is_empty() || !self.config.follow_exec {
-                            Ok((TestState::End(*ec), TracerAction::Nothing))
+                            Ok((self.finish(*ec), TracerAction::Nothing))
                         } else {
                             self.exit_code = Some(*ec);
                             info!(
@@ -304,7 +307,7 @@ impl<'a> StateData for LinuxData<'a> {
                         }
                     } else {
                         match self.exit_code {
-                            Some(ec) if self.processes.is_empty() => return Ok(TestState::End(ec)),
+                            Some(ec) if self.processes.is_empty() => return Ok(self.finish(ec)),
                             _ => {
                                 // Process may have already been destroyed. This is just in case
                                 Ok((
@@ -403,6 +406,7 @@ impl<'a> LinuxData<'a> {
             current: Pid::from_raw(0),
             parent: Pid::from_raw(0),
             traces,
+            replaced_images: TraceMap::new(),
             analysis,
             config,
             event_log,
@@ -410,6 +414,11 @@ impl<'a> LinuxData<'a> {
             event_source: Rc::new(PtraceEventSource),
             exit_code: None,
         }
+    }
+
+    fn finish(&mut self, exit_code: i32) -> TestState {
+        self.traces.merge(&self.replaced_images);
+        TestState::End(exit_code)
     }
 
     fn get_parent(&self, pid: Pid) -> Option<Pid> {
@@ -525,7 +534,11 @@ impl<'a> LinuxData<'a> {
             }
             ExecImage::Project(map) if !map.is_empty() => match self.init_process(pid, Some(map)) {
                 Ok(process) => {
-                    self.processes.insert(pid, process);
+                    if let Some(previous) = self.processes.insert(pid, process)
+                        && let Some(traces) = previous.traces
+                    {
+                        self.replaced_images.merge(&traces);
+                    }
                 }
                 Err(e) => error!("Failed to init process (attempting continue): {e}"),
             },

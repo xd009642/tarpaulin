@@ -257,7 +257,6 @@ mod captures {
 
     /// The child prints line 9 before its second exec. The parent waits on line 14.
     #[test]
-    #[ignore = "a second exec replaces the first image without merging its coverage"]
     fn child_coverage_survives_another_exec() {
         let result = chain();
         assert_eq!(hits(&result, 14), 1);
@@ -274,4 +273,49 @@ mod captures {
             "visit entry never rearmed"
         );
     }
+}
+
+/// A retired image and the still-running parent can use the same link address.
+/// Only the parent executes that line, regardless of how images are stored.
+#[test]
+fn retired_child_breakpoints_do_not_receive_parent_hits() {
+    let metadata = r#"{
+        "root":10, "initial":"parent",
+        "execs":{"11":["first","second"]},
+        "images":{
+            "parent":{"lines":{"parent.rs":{"1":[8]}}},
+            "first":{"lines":{"first.rs":{"2":[8],"3":[16]}}},
+            "second":{"lines":{"second.rs":{"4":[24]}}}
+        }
+    }"#;
+    let dump = r#"{"events":[
+        {"Trace":{"description":"Ptrace fork","pid":10,"child":11}},
+        {"Marker":null},
+        {"Trace":{"description":"Non-trace stop","pid":11,"signal":"SIGSTOP"}},
+        {"Marker":null},
+        {"Trace":{"description":"Ptrace exec","pid":11}},
+        {"Marker":null},
+        {"Trace":{"description":"Stopped","pid":11,"addr":16}},
+        {"Marker":null},
+        {"Trace":{"description":"Stopped","pid":11,"addr":20}},
+        {"Marker":null},
+        {"Trace":{"description":"Ptrace exec","pid":11}},
+        {"Marker":null},
+        {"Trace":{"description":"Stopped","pid":10,"addr":8}},
+        {"Marker":null},
+        {"Trace":{"description":"Stopped","pid":10,"addr":12}},
+        {"Marker":null},
+        {"Trace":{"description":"Exited","pid":10,"return_val":0}},
+        {"Marker":null},
+        {"Trace":{"description":"Exited","pid":11,"return_val":0}}
+    ]}"#;
+    let result = load(dump, metadata).run();
+    let lines: HashMap<_, _> = result
+        .tracemap
+        .all_traces()
+        .map(|trace| (trace.line, trace.stats.clone()))
+        .collect();
+    assert_eq!(lines.get(&1), Some(&CoverageStat::Line(1)));
+    assert_eq!(lines.get(&2), Some(&CoverageStat::Line(0)));
+    assert_eq!(lines.get(&3), Some(&CoverageStat::Line(1)));
 }
