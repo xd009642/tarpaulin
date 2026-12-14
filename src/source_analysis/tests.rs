@@ -56,6 +56,38 @@ fn logical_lines_let_bindings() {
     assert!(!lines.logical_lines.contains_key(&11));
 }
 
+/// Wrapping a let binding must not change whether its initializer is ignored.
+#[test]
+fn let_initializer_macro_filtering() {
+    for (expr, ignored) in [
+        ("todo!()", true),
+        ("unimplemented!()", true),
+        ("line!()", false),
+    ] {
+        for (separator, line) in [(" ", 2), ("\n        ", 3)] {
+            let source = format!("fn f() {{\n    let x: u32 ={separator}{expr};\n}}");
+            let lines = analyse_source(&source);
+            assert_eq!(lines.should_ignore(line), ignored, "{source}");
+        }
+    }
+}
+
+/// The binding still executes when it shares a line with an unreachable
+/// fallback or a struct literal whose fields need no separate coverage.
+#[test]
+fn single_line_let_keeps_reachable_bindings() {
+    let lines = analyse_source(
+        "struct Point { x: u32 }
+        fn point(input: Option<u32>) -> Point {
+            let Some(x) = input else { unreachable!() };
+            let point = Point { x };
+            point
+        }",
+    );
+    assert!(!lines.should_ignore(3));
+    assert!(!lines.should_ignore(4));
+}
+
 #[test]
 fn match_pattern_logical_lines() {
     let config = Config::default();
