@@ -2767,6 +2767,27 @@ fn cfg_feature_modules_ignore_inactive_features() {
     assert!(!ignored_modules.contains(&root.join("src/not_feature_b.rs")));
 }
 
+/// Cargo accepts spaces and commas in the same `--features` list.
+#[test]
+fn cfg_feature_modules_accept_space_and_comma_separators() {
+    let root = feature_gated_module_root();
+    for features in [
+        "feature_b feature_c",
+        "feature_b,feature_c",
+        "feature_b, feature_c,",
+        "feature_b,feature_gated_module/feature_c",
+    ] {
+        let config = feature_config(Some(features), true, false);
+        let ignored = ignored_modules_for_feature_cfg(&config);
+        for module in ["src/feature_b.rs", "src/feature_c.rs"] {
+            assert!(
+                !ignored.contains(&root.join(module)),
+                "{module} ignored with --features {features:?}"
+            );
+        }
+    }
+}
+
 /// Verifies `--features feature_a` activates modules gated only by feature_b or feature_c.
 #[test]
 fn cfg_feature_modules_expand_transitive_feature_dependencies() {

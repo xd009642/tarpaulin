@@ -155,7 +155,7 @@ fn active_features(ctx: &Context<'_>) -> HashSet<String> {
     }
 
     if let Some(features) = ctx.config.features.as_ref() {
-        for feature in features.split_ascii_whitespace() {
+        for feature in features.split(',').flat_map(str::split_ascii_whitespace) {
             let feature = feature
                 .rsplit_once('/')
                 .map_or(feature, |(_, feature)| feature);
