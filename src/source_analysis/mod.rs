@@ -237,7 +237,7 @@ impl LineAnalysis {
             static SINGLE_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*//").unwrap());
             const MULTI_START: &str = "/*";
             const MULTI_END: &str = "*/";
-            let len = span.end().line - span.start().line;
+            let len = span.end().line - span.start().line + 1;
             let mut is_comment = false;
             for (i, line) in c.lines().enumerate().skip(span.start().line - 1).take(len) {
                 let is_code = if line.contains(MULTI_START) {

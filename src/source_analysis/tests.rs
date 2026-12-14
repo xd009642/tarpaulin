@@ -1400,6 +1400,29 @@ fn filter_unsafe() {
     assert!(!lines.ignore.contains(&Lines::Line(3)));
 }
 
+/// Moving the closing brace onto the expression's line must keep the expression
+/// in coverage, even when the entire generic function fits on one line.
+#[test]
+fn cover_generic_fn_body_through_closing_line() {
+    let lines = analyse_source(
+        "fn one_line<T>(x: T) -> T { x }
+        fn two_lines<T>(x: T) -> T {
+            x }
+        fn three_lines<T>(x: T) -> T {
+            x
+        }",
+    );
+
+    for line in [1, 3, 5] {
+        assert!(!lines.should_ignore(line), "line {line} contains code");
+        assert!(
+            lines.is_force_covered(line),
+            "line {line} should be covered"
+        );
+    }
+    assert!(!lines.is_force_covered(6));
+}
+
 #[test]
 fn cover_generic_impl_methods() {
     let config = Config::default();
@@ -2110,6 +2133,7 @@ fn analyse_source(file_contents: &str) -> LineAnalysis {
     };
     let file = parse_file(file_contents).expect("parse test source");
     let mut analysis = SourceAnalysis::new();
+    analysis.find_ignorable_lines(&ctx);
     analysis.process_items(&file.items, &ctx);
     analysis
         .lines
