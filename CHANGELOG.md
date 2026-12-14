@@ -3,6 +3,12 @@
 From 2019 onwards, all notable changes to tarpaulin will be documented in this
 file.
 
+## [Unreleased]
+### Fixed
+- Fix markdown rendering of paths with linebreak characters present
+- Fix incorrect length calculation in source analysis
+- Handle all types of feature separators in `cfg(feature)`
+
 ## [0.38.1] 2026-12-07
 ### Changed
 - Revert change that caused Tarpaulin to only build on 1.100.x rust.
