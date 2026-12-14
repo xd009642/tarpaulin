@@ -2099,6 +2099,88 @@ fn filter_multi_line_decls() {
     assert!(lines.ignore.contains(&Lines::Line(4)));
 }
 
+fn analyse_source(file_contents: &str) -> LineAnalysis {
+    let config = Config::default();
+    let ctx = Context {
+        config: &config,
+        file_contents,
+        file: Path::new(""),
+        ignore_mods: RefCell::new(HashSet::new()),
+        symbol_stack: RefCell::new(Vec::new()),
+    };
+    let file = parse_file(file_contents).expect("parse test source");
+    let mut analysis = SourceAnalysis::new();
+    analysis.process_items(&file.items, &ctx);
+    analysis
+        .lines
+        .remove(ctx.file)
+        .expect("source was analysed")
+}
+
+/// A successful pattern match still produces a value when the fallback is unreachable.
+#[test]
+fn unreachable_else_keeps_if_let_body() {
+    let lines = analyse_source(
+        "fn increment(x: Option<u32>) -> u32 {
+            if let Some(v) = x {
+                v + 1
+            } else {
+                unreachable!()
+            }
+        }",
+    );
+    for line in [1, 2, 3] {
+        assert!(!lines.should_ignore(line), "line {line} is reachable");
+    }
+    assert!(lines.should_ignore(5));
+}
+
+/// A guard without an explicit else can fall through to the next statement.
+#[test]
+fn unreachable_guard_keeps_condition_and_fallthrough() {
+    let lines = analyse_source(
+        "fn greet(invalid: bool) {
+            if invalid {
+                unreachable!();
+            }
+            println!(\"hi\");
+        }",
+    );
+    for line in [1, 2, 5] {
+        assert!(!lines.should_ignore(line), "line {line} is reachable");
+    }
+    assert!(lines.should_ignore(3));
+}
+
+/// Unreachability propagates to the function when both branches are unreachable.
+#[test]
+fn unreachable_branches_exclude_function() {
+    let lines = analyse_source(
+        "fn impossible(c: bool) {
+            if c {
+                unreachable!();
+            } else {
+                unreachable!();
+            }
+        }",
+    );
+    assert!(lines.should_ignore(1));
+    assert!(lines.should_ignore(2));
+}
+
+/// An unreachable branch must not remove the shared condition line from
+/// coverage, even for generic functions without a monomorphisation.
+#[test]
+fn unreachable_branch_shares_condition_line() {
+    let lines = analyse_source(
+        "fn choose<T>(c: bool, value: T) -> T {
+            if c { unreachable!() } else { value }
+        }",
+    );
+    assert!(!lines.should_ignore(2));
+    assert!(lines.is_force_covered(2));
+}
+
 #[test]
 fn unreachable_propagate() {
     let config = Config::default();
