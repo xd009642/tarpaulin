@@ -132,13 +132,19 @@ pub fn export(coverage_data: &TraceMap, config: &Config) -> Result<(), RunError>
             path.to_string_lossy()
         };
 
-        // Escape table delimiters after backslashes so filenames cannot add columns.
-        let path_str = path_str.replace('\\', "\\\\").replace('|', "\\|");
-
-        // Push the file result to the markdown table
+        // Keep the path in one table cell, including when a backslash precedes a pipe.
+        markdown_content.push_str("| ");
+        for ch in path_str.chars() {
+            match ch {
+                '\\' => markdown_content.push_str(r"\\"),
+                '|' => markdown_content.push_str(r"\|"),
+                '\n' => markdown_content.push_str(r"\n"),
+                '\r' => markdown_content.push_str(r"\r"),
+                _ => markdown_content.push(ch),
+            }
+        }
         markdown_content.push_str(&format!(
-            "| {} | {}/{} | {:.2}% | {} |\n",
-            path_str, covered, coverable, file_percentage, change_info
+            " | {covered}/{coverable} | {file_percentage:.2}% | {change_info} |\n"
         ));
     }
 
@@ -158,34 +164,41 @@ mod tests {
     use super::*;
     use crate::traces::Trace;
     use std::path::Path;
-    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn report_for_path(path: &str) -> String {
+        let report_dir = tempfile::tempdir().expect("create Markdown report directory");
+        let mut config = Config::default();
+        config.output_directory = Some(report_dir.path().to_path_buf());
+        config.set_target_dir(report_dir.path().to_path_buf());
+        let mut traces = TraceMap::new();
+        traces.add_trace(Path::new(path), Trace::new_stub(1));
+
+        export(&traces, &config).expect("write Markdown report");
+        std::fs::read_to_string(report_dir.path().join("tarpaulin-report.md"))
+            .expect("read Markdown report")
+    }
 
     /// A pipe in a source path must remain inside the Markdown table's file column.
     #[test]
     fn escapes_pipe_in_file_path() {
-        let report_dir = std::env::temp_dir().join(format!(
-            "tarpaulin-markdown-pipe-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system time must be after the Unix epoch")
-                .as_nanos()
-        ));
-        std::fs::create_dir(&report_dir).expect("create Markdown report directory");
-
-        let mut config = Config::default();
-        config.output_directory = Some(report_dir.clone());
-        config.set_target_dir(report_dir.clone());
-        let mut traces = TraceMap::new();
-        traces.add_trace(Path::new("src/value|helper.rs"), Trace::new_stub(1));
-
-        export(&traces, &config).expect("write Markdown report");
-        let report = std::fs::read_to_string(report_dir.join("tarpaulin-report.md"))
-            .expect("read Markdown report");
+        let report = report_for_path("src/value|helper.rs");
         assert!(
             report.contains("| src/value\\|helper.rs |"),
             "the source path should be escaped in the Markdown table: {report}"
         );
-        std::fs::remove_dir_all(report_dir).expect("remove Markdown report directory");
+    }
+
+    /// A line break in a filename must not split the path from its coverage data.
+    #[test]
+    fn line_breaks_in_file_paths_stay_in_one_row() {
+        for path in ["src/a\nb.rs", "src/a\rb.rs", "src/a\r\nb.rs"] {
+            let report = report_for_path(path);
+            assert!(
+                report
+                    .split(['\r', '\n'])
+                    .any(|row| row.starts_with("| src/a") && row.contains("b.rs | 0/1 |")),
+                "broken row for {path:?} in {report:?}"
+            );
+        }
     }
 }
