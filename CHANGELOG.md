@@ -8,6 +8,7 @@ file.
 - Fix markdown rendering of paths with linebreak characters present
 - Fix incorrect length calculation in source analysis
 - Handle all types of feature separators in `cfg(feature)`
+- Fixed src/path_utils.rs so a CARGO_HOME resolving to the project root no longer excludes every source file.
 
 ## [0.38.1] 2026-12-07
 ### Changed
