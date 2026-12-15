@@ -121,31 +121,25 @@ impl SourceAnalysis {
                 (func.sig.span().start().line, span.end().line),
             );
         }
-        let mut test_func = false;
         let mut ignored_attr = false;
         let mut is_inline = false;
         let mut ignore_span = false;
         let is_generic = is_sig_generic(&func.sig);
         for attr in &func.attrs {
             let id = attr.path();
-            if id.is_ident("test") || id.segments.last().is_some_and(|seg| seg.ident == "test") {
-                test_func = true;
-            } else if id.is_ident("derive") {
+            if id.is_ident("derive") {
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                 analysis.ignore_span(attr.span());
             } else if id.is_ident("inline") {
                 is_inline = true;
             } else if id.is_ident("ignore") {
                 ignored_attr = true;
-            } else if check_cfg_attr(&attr.meta) {
+            } else if check_cfg_attr(&attr.meta, ctx) {
                 ignore_span = true;
                 break;
             }
         }
-        if ignore_span
-            || (test_func && !ctx.config.include_tests())
-            || (ignored_attr && !ctx.config.run_ignored)
-        {
+        if ignore_span || (ignored_attr && !ctx.config.run_ignored) {
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             analysis.ignore_tokens(func);
         } else {

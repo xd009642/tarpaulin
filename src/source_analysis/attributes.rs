@@ -20,7 +20,7 @@ impl SourceAnalysis {
         let mut check_cover = true;
         for attr in attrs {
             analysis.ignore_tokens(attr);
-            if check_cfg_attr(&attr.meta) {
+            if check_cfg_attr(&attr.meta, ctx) {
                 check_cover = false;
             } else if attr.meta.path().is_ident("cfg") {
                 if eval_cfg_attr(&attr.meta, ctx) == Some(false) {
@@ -205,7 +205,7 @@ fn add_feature(
     }
 }
 
-pub(crate) fn check_cfg_attr(attr: &Meta) -> bool {
+pub(crate) fn check_cfg_attr(attr: &Meta, ctx: &Context<'_>) -> bool {
     tracing::trace!("cfg attr: {}", attr.to_token_stream());
     let mut ignore_span = false;
     let id = attr.path();
@@ -257,7 +257,7 @@ pub(crate) fn check_cfg_attr(attr: &Meta) -> bool {
             });
         }
     } else if predicates::is_test_attribute(id) {
-        ignore_span = true;
+        ignore_span = !ctx.config.include_tests();
     } else {
         let skip_attrs = &["tarpaulin", "skip"];
         let mut n = 0;

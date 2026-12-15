@@ -1270,6 +1270,31 @@ fn include_nonstd_tests() {
     assert!(!lines.ignore.contains(&Lines::Line(3)));
 }
 
+/// Test macros with names ending in `test` follow the same inclusion rules as `#[test]`.
+#[test]
+fn include_tests_with_custom_attributes() {
+    for include in [false, true] {
+        let mut config = Config::default();
+        config.set_include_tests(include);
+        for attr in ["rstest", "wasm_bindgen_test", "rstest::rstest"] {
+            let source = format!("#[{attr}]\nfn example() {{\n    assert!(true);\n}}");
+            let lines = analyse_source_with_config(&source, &config);
+            assert_eq!(
+                lines.should_ignore(3),
+                !include,
+                "{attr}, include_tests={include}"
+            );
+        }
+    }
+
+    let source = "#[rstest]\n#[ignore]\nfn example() {\n    assert!(true);\n}";
+    let mut config = Config::default();
+    config.set_include_tests(true);
+    assert!(analyse_source_with_config(source, &config).should_ignore(4));
+    config.run_ignored = true;
+    assert!(!analyse_source_with_config(source, &config).should_ignore(4));
+}
+
 #[test]
 fn filter_test_utilities() {
     let mut config = Config::default();
@@ -2155,9 +2180,12 @@ fn filter_multi_line_decls() {
 }
 
 fn analyse_source(file_contents: &str) -> LineAnalysis {
-    let config = Config::default();
+    analyse_source_with_config(file_contents, &Config::default())
+}
+
+fn analyse_source_with_config(file_contents: &str, config: &Config) -> LineAnalysis {
     let ctx = Context {
-        config: &config,
+        config,
         file_contents,
         file: Path::new(""),
         ignore_mods: RefCell::new(HashSet::new()),

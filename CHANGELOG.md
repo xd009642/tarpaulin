@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Honor `--include-tests` for `#[rstest]` and `#[wasm_bindgen_test]` functions
 - Honor `--follow-exec`, `--fail-immediately`, `--avoid-cfg-tarpaulin` and `--command` with config files
 - Prevent line hit counts from overflowing in `TraceMap::increment_hit`
 - Ignore DWARF line addresses outside the `.text` section
