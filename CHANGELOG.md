@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Apply the host target's Cargo `rustflags` when building without `--target`
 - Preserve spaces in individual `rustflags` and `rustdocflags` arguments from Cargo config arrays
 - Preserve spaces in impl self types such as `&'a str`, `&mut T` and `dyn Trait` in function reports
 - Respect `--avoid-cfg-tarpaulin` when analysing `cfg(tarpaulin)` and `cfg(not(tarpaulin))`

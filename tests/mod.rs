@@ -889,6 +889,49 @@ fn rustflags_handling() {
     assert_eq!(ret, 0);
 }
 
+/// Cargo selects host rustflags by default and uses build flags as a fallback.
+#[test]
+fn host_rustflags_without_explicit_target() {
+    use cargo_tarpaulin::cargo::{get_cargo_config, rust_flags};
+
+    remove_env_var("RUSTFLAGS");
+    remove_env_var("CARGO_ENCODED_RUSTFLAGS");
+    remove_env_var("CARGO_BUILD_TARGET");
+    remove_env_var("CARGO_BUILD_RUSTFLAGS");
+    let host = host_target();
+    remove_env_var(target_rustflags_env_key(&host));
+    let dir = tempfile::tempdir().expect("create host rustflags project");
+    let manifest = dir.path().join("Cargo.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = 'host_flags'\nversion = '0.1.0'\n[lib]\npath = 'lib.rs'\n[workspace]\n",
+    )
+    .expect("write manifest");
+    fs::write(dir.path().join("lib.rs"), "").expect("write library");
+    fs::create_dir(dir.path().join(".cargo")).expect("create Cargo config directory");
+    let path = dir.path().join(".cargo/config.toml");
+    let host_flags = format!("[target.{host}]\nrustflags = ['--cfg=from_host']\n");
+    fs::write(&path, &host_flags).expect("write host rustflags");
+
+    let mut config = Config::default();
+    config.set_manifest(manifest);
+    let flags = |config: &Config| rust_flags(config, &get_cargo_config(config));
+    assert!(flags(&config).contains("--cfg=from_host"));
+    config.target = Some(host);
+    assert!(flags(&config).contains("--cfg=from_host"));
+    config.target = Some("wasm32-unknown-unknown".to_owned());
+    assert!(!flags(&config).contains("--cfg=from_host"));
+
+    config.target = None;
+    fs::write(&path, format!("[build]\ntarget = 'wasm32-unknown-unknown'\n{host_flags}"))
+        .expect("configure cross-compilation");
+    assert!(!flags(&config).contains("--cfg=from_host"));
+
+    fs::write(path, "[build]\nrustflags = ['-Clink-arg=example.o']\n")
+        .expect("write build rustflags");
+    assert_eq!(flags(&config).matches("-Clink-arg=example.o").count(), 1);
+}
+
 /// Cargo config can supply multiple linker arguments with the same rustc flag.
 #[test]
 #[cfg(target_os = "linux")]
