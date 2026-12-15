@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Preserve spaces in impl self types such as `&'a str`, `&mut T` and `dyn Trait` in function reports
 - Respect `--avoid-cfg-tarpaulin` when analysing `cfg(tarpaulin)` and `cfg(not(tarpaulin))`
 - Keep match guard coverage on the guard line when the pattern is ignored
 - Keep all ptrace breakpoint addresses when folding a multi-line statement into one logical line

@@ -3038,6 +3038,42 @@ fn cfg_feature_modules_keep_unknown_predicates_unless_definitely_false() {
     assert!(ignored_modules.contains(&root.join("src/all_with_unknown_target.rs")));
 }
 
+/// Impl names must keep distinct Rust tokens separate, even when removing
+/// source whitespace would turn a trait object into an existing type name.
+#[test]
+fn impl_names_preserve_type_separators() {
+    let lines = analyse_source(
+        "trait Foo { fn f(&self); }
+        impl<'a> Foo for &'a str { fn f(&self) {} }
+        trait Bar { fn h(&self); }
+        impl<T> Bar for &mut T { fn h(&self) {} }
+        trait T {}
+        struct dynT;
+        impl dyn T { fn g(&self) {} }
+        impl dynT { fn g(&self) {} }
+        impl dyn crate::T
+            + Send { fn other(&self) {} }
+        struct Wrapper<T: ?Sized>(T);
+        impl<'a> Wrapper < [&'a /* borrowed */ mut str] > { fn nested(&self) {} }",
+    );
+    let names = lines
+        .functions
+        .keys()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    assert_eq!(
+        names,
+        HashSet::from([
+            "<impl Foo for &'a str>::f",
+            "<impl Bar for &mut T>::h",
+            "dyn T::g",
+            "dynT::g",
+            "dyn crate::T + Send::other",
+            "Wrapper<[&'a mut str]>::nested",
+        ])
+    );
+}
+
 #[test]
 fn get_function_names() {
     let config = Config::default();
