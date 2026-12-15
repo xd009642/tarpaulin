@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep LLVM coverage from failing test binaries with `--no-fail-fast`
 - Include untraced source files in reports when a config section fails `fail-under`
 - Preserve neighbouring ptrace breakpoints when multiple lines share an instruction address
 - Resolve DWARF 5 source paths for ptrace coverage

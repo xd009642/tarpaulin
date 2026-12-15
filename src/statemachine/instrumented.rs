@@ -79,7 +79,9 @@ impl<'a> StateData for LlvmInstrumentedData<'a> {
         if let Some(parent) = self.process.as_mut() {
             match parent.child.try_wait() {
                 Ok(Some(exit)) => {
-                    if !exit.success() && !should_panic {
+                    // A failed test binary can still flush a valid profile. With
+                    // --no-fail-fast, return its exit code alongside the coverage.
+                    if !exit.success() && !should_panic && !self.config.no_fail_fast {
                         self.process = None;
                         return Err(RunError::TestFailed);
                     }
