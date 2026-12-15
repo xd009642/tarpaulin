@@ -1770,6 +1770,37 @@ fn filter_closure_contents() {
     assert!(!lines.ignore.contains(&Lines::Line(3)));
 }
 
+/// Source analysis should keep the same branch that rustc builds with or
+/// without `--cfg=tarpaulin`. The explicit coverage exclusion is independent.
+#[test]
+fn avoid_cfg_tarpaulin_selects_the_complementary_branch() {
+    let source = "#[cfg(tarpaulin)]
+        mod enabled {
+            fn f() { work(); }
+        }
+        #[cfg(not(tarpaulin))]
+        mod disabled {
+            fn g() { work(); }
+        }
+        #[cfg(tarpaulin)]
+        fn enabled_fn() { work(); }
+        #[cfg(not(tarpaulin))]
+        fn disabled_fn() { work(); }
+        #[cfg(not(tarpaulin_include))]
+        fn excluded() { work(); }";
+
+    for avoid in [false, true] {
+        let mut config = Config::default();
+        config.avoid_cfg_tarpaulin = avoid;
+        let lines = analyse_source_with_config(source, &config);
+        assert_eq!(lines.should_ignore(3), avoid);
+        assert_eq!(lines.should_ignore(7), !avoid);
+        assert_eq!(lines.should_ignore(10), avoid);
+        assert_eq!(lines.should_ignore(12), !avoid);
+        assert!(lines.should_ignore(14));
+    }
+}
+
 #[test]
 fn tarpaulin_skip_attr() {
     let config = Config::default();
