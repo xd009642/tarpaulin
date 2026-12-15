@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Fix missing LCOV records after functions with no traced lines
 - Fix coverage exclusions for modules with raw identifiers
 - Fix `--ignored` failures on `should_panic` doctests
 - Fix markdown rendering of paths with linebreak characters present

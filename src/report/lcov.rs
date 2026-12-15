@@ -35,6 +35,12 @@ fn write_lcov(mut file: impl Write, coverage_data: &TraceMap) -> Result<(), RunE
         let mut first_fn = fn_locs.pop_first();
 
         for trace in traces {
+            // Traces are sorted, so functions ending before this line have no
+            // remaining traces to match.
+            while first_fn.is_some_and(|((_, end), _)| end < trace.line) {
+                first_fn = fn_locs.pop_first();
+            }
+
             match &first_fn {
                 Some(((start, end), name)) if (*start..=*end).contains(&trace.line) => {
                     let fn_hits = match trace.stats {
@@ -100,6 +106,50 @@ mod tests {
     use std::collections::HashMap;
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
+
+    /// Functions without traces must not hide later functions. A zero-hit
+    /// trace still counts, including on the last line of a function.
+    #[test]
+    fn reports_functions_after_untraced_functions() {
+        let path = Path::new("lib.rs");
+        let mut traces = TraceMap::new();
+        for (line, hits) in [(12, 3), (24, 0)] {
+            let mut trace = Trace::new_stub(line);
+            trace.stats = CoverageStat::Line(hits);
+            traces.add_trace(path, trace);
+        }
+        let functions = [
+            ("empty", 1, 3),
+            ("excluded", 5, 8),
+            ("called", 10, 20),
+            ("uncalled", 22, 24),
+        ]
+        .into_iter()
+        .map(|(name, start, end)| Function {
+            name: name.into(),
+            start,
+            end,
+        })
+        .collect();
+        traces.set_functions(HashMap::from([(path.to_path_buf(), functions)]));
+
+        let mut data = Vec::new();
+        write_lcov(&mut data, &traces).expect("write LCOV report");
+        let records = Reader::new(data.as_slice())
+            .collect::<Result<Vec<_>, _>>()
+            .expect("parse LCOV report");
+        for (name, start_line, count) in [("called", 12, 3), ("uncalled", 24, 0)] {
+            assert!(records.contains(&Record::FunctionName {
+                name: name.into(),
+                start_line,
+            }));
+            assert!(records.contains(&Record::FunctionData {
+                name: name.into(),
+                count,
+            }));
+        }
+        assert!(records.contains(&Record::FunctionsFound { found: 2 }));
+    }
 
     #[test]
     fn generate_valid_lcov() {
