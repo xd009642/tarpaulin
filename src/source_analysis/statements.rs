@@ -86,6 +86,10 @@ impl SourceAnalysis {
                     if let Some((_, expr)) = &init.diverge {
                         self.process_expr(expr, ctx);
                     }
+                } else if matches!(*init.expr, Expr::Macro(_)) {
+                    // Limit single-line filtering to direct macro calls. Ignoring a
+                    // nested expression can hide a reachable binding on the same line.
+                    result = self.process_expr(&init.expr, ctx);
                 }
             } else {
                 analysis.ignore_tokens(local);

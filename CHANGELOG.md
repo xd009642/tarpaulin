@@ -3,6 +3,24 @@
 From 2019 onwards, all notable changes to tarpaulin will be documented in this
 file.
 
+## [Unreleased]
+### Fixed
+- Resolve DWARF 5 source paths for ptrace coverage
+- Treat `unreachable_unchecked()` like `unreachable!()` in coverage analysis
+- Honor `--include-tests` for `#[rstest]` and `#[wasm_bindgen_test]` functions
+- Honor `--follow-exec`, `--fail-immediately`, `--avoid-cfg-tarpaulin` and `--command` with config files
+- Prevent line hit counts from overflowing in `TraceMap::increment_hit`
+- Ignore DWARF line addresses outside the `.text` section
+- Respect Cargo `[env]` values with `force = true` when running tests
+- Preserve `fail-under` failures across configuration sections
+- Fix missing LCOV records after functions with no traced lines
+- Fix coverage exclusions for modules with raw identifiers
+- Fix `--ignored` failures on `should_panic` doctests
+- Fix markdown rendering of paths with linebreak characters present
+- Fix incorrect length calculation in source analysis
+- Handle all types of feature separators in `cfg(feature)`
+- Fixed src/path_utils.rs so a CARGO_HOME resolving to the project root no longer excludes every source file.
+
 ## [0.38.1] 2026-12-07
 ### Changed
 - Revert change that caused Tarpaulin to only build on 1.100.x rust.

@@ -1156,6 +1156,9 @@ fn warning_flags_in_config() {
 
 #[test]
 fn cargo_config_env_section() {
+    set_env_var("DEFAULT_VAR", "inherited");
+    set_env_var("FORCED_VAR", "inherited");
+    set_env_var("RUST_TEST_THREADS", "3");
     check_percentage("cargo_config_env", 1.0f64, true);
 }
 

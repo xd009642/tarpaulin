@@ -14,6 +14,19 @@ use tracing::{debug, error, trace, warn};
 /// Describes a function as `low_pc`, `high_pc` and bool representing `is_test`.
 type FuncDesc = (u64, u64, FunctionType, Option<String>);
 
+struct TextSection {
+    start: u64,
+    size: u64,
+}
+
+impl TextSection {
+    fn contains(&self, address: u64) -> bool {
+        address
+            .checked_sub(self.start)
+            .is_some_and(|offset| offset < self.size)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum FunctionType {
     Generated,
@@ -147,8 +160,9 @@ where
 
 fn get_addresses_from_program<R, Offset>(
     prog: IncompleteLineProgram<R>,
-    debug_strs: &DebugStr<R>,
+    dwarf: &Dwarf<R>,
     entries: &[(u64, LineType, &Option<String>)],
+    text: &TextSection,
     config: &Config,
     result: &mut HashMap<SourceLocation, Vec<TracerData>>,
 ) -> Result<()>
@@ -157,7 +171,10 @@ where
     Offset: ReaderOffset,
 {
     let project = config.root();
-    let get_string = |x: R| x.to_string().map(|y| y.to_string()).ok();
+    let get_string = |attr| {
+        let value = dwarf.attr_line_string(attr).ok()?;
+        Some(value.to_string().ok()?.into_owned())
+    };
     let (cprog, seq) = prog.sequences()?;
     for s in seq {
         let mut sm = cprog.resume_from(&s);
@@ -169,26 +186,28 @@ where
             if !ln_row.is_stmt() || ln_row.line().is_none() {
                 continue;
             }
+            // Linkers can leave DWARF rows for discarded code. Skip them before
+            // creating a source location that would count as a missed line.
+            let address = ln_row.address();
+            if !text.contains(address) {
+                continue;
+            }
             if let Some(file) = ln_row.file(header) {
                 let mut path = project.clone();
-                if let Some(dir) = file.directory(header) {
-                    if let Some(temp) = dir.string_value(debug_strs).and_then(get_string) {
-                        path.push(temp);
-                    }
+                if let Some(dir) = file.directory(header).and_then(get_string) {
+                    path.push(dir);
                 }
                 if let Ok(p) = path.canonicalize() {
                     path = fix_unc_path(&p);
                 }
-                let file = file.path_name();
                 let line = ln_row.line().unwrap();
-                if let Some(file) = file.string_value(debug_strs).and_then(get_string) {
+                if let Some(file) = get_string(file.path_name()) {
                     path.push(file);
                     if !path.is_file() {
                         // Not really a source file!
                         continue;
                     }
                     if is_coverable_file_path(&path, &project, &config.target_dir()) {
-                        let address = ln_row.address();
                         let (desc, fn_name) = entries
                             .iter()
                             .filter(|&&(addr, _, _)| addr == address)
@@ -230,31 +249,41 @@ fn get_line_addresses<'data>(
     };
     trace!("Reading object sections");
     let mut result = TraceMap::new();
-    trace!("Reading .debug_info");
-    let debug_info = obj.section_by_name(".debug_info").ok_or(Error::Io)?;
-    let debug_info = DebugInfo::new(debug_info.data().map_err(io_err)?, endian);
-    trace!("Reading .debug_abbrev");
-    let debug_abbrev = obj.section_by_name(".debug_abbrev").ok_or(Error::Io)?;
-    let debug_abbrev = DebugAbbrev::new(debug_abbrev.data().map_err(io_err)?, endian);
-    trace!("Reading .debug_str");
-    let debug_strings = obj.section_by_name(".debug_str").ok_or(Error::Io)?;
-    let debug_strings = DebugStr::new(debug_strings.data().map_err(io_err)?, endian);
-    trace!("Reading .debug_line");
-    let debug_line = obj.section_by_name(".debug_line").ok_or(Error::Io)?;
-    let debug_line = DebugLine::new(debug_line.data().map_err(io_err)?, endian);
+    let dwarf = Dwarf::load(|id| {
+        // Only read sections used for line tables and function entry points.
+        let section = match id {
+            SectionId::DebugInfo
+            | SectionId::DebugAbbrev
+            | SectionId::DebugStr
+            | SectionId::DebugLine => Some(obj.section_by_name(id.name()).ok_or(Error::Io)?),
+            // DWARF 5 may store directory and file names in a separate string table.
+            SectionId::DebugLineStr => obj.section_by_name(id.name()),
+            _ => None,
+        };
+        let data = section
+            .map(|s| s.data())
+            .transpose()
+            .map_err(io_err)?
+            .unwrap_or_default();
+        Ok::<_, Error>(EndianSlice::new(data, endian))
+    })?;
 
     trace!("Reading .text");
-    let base_addr = obj.section_by_name(".text").ok_or(Error::Io)?;
+    let section = obj.section_by_name(".text").ok_or(Error::Io)?;
+    let text = TextSection {
+        start: section.address(),
+        size: section.size(),
+    };
 
     trace!("Reading DebugInfo units");
-    let mut iter = debug_info.units();
+    let mut iter = dwarf.debug_info.units();
     while let Ok(Some(cu)) = iter.next() {
         let addr_size = cu.address_size();
-        let abbr = match cu.abbreviations(&debug_abbrev) {
+        let abbr = match cu.abbreviations(&dwarf.debug_abbrev) {
             Ok(a) => a,
             _ => continue,
         };
-        let entry_points = get_entry_points(&cu, &abbr, &debug_strings);
+        let entry_points = get_entry_points(&cu, &abbr, &dwarf.debug_str);
         let entries = entry_points
             .iter()
             .map(|(a, b, c, fn_name)| match c {
@@ -269,11 +298,11 @@ fn get_line_addresses<'data>(
                 Some(AttributeValue::DebugLineRef(o)) => o,
                 _ => continue,
             };
-            let prog = debug_line.program(offset, addr_size, None, None)?; // Here?
+            let prog = dwarf.debug_line.program(offset, addr_size, None, None)?;
             let mut temp_map: HashMap<SourceLocation, Vec<TracerData>> = HashMap::new();
 
             if let Err(e) =
-                get_addresses_from_program(prog, &debug_strings, &entries, config, &mut temp_map)
+                get_addresses_from_program(prog, &dwarf, &entries, &text, config, &mut temp_map)
             {
                 debug!("Potential issue reading test addresses {}", e);
             } else {
@@ -303,11 +332,6 @@ fn get_line_addresses<'data>(
                     let mut fn_name = None;
                     for v in val.iter() {
                         if let Some(a) = v.address {
-                            if a < base_addr.address()
-                                && a >= (base_addr.address() + base_addr.size())
-                            {
-                                continue;
-                            }
                             address.insert(a);
                             trace!(
                                 "Adding trace at address 0x{:x} in {}:{}",
@@ -414,4 +438,29 @@ pub fn generate_tracemap(
             warn!("Stripping symbol information can prevent tarpaulin from working. If you want to do this pass `--engine=llvm`");
             io::Error::new(io::ErrorKind::InvalidData, "Error while parsing binary or DWARF info.")
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only addresses in the half-open `.text` range can be used as breakpoints.
+    #[test]
+    fn text_section_filters_line_addresses() {
+        let text = TextSection {
+            start: 0x100,
+            size: 0x10,
+        };
+        assert!(!text.contains(0));
+        assert!(!text.contains(0xff));
+        assert!(text.contains(0x100));
+        assert!(text.contains(0x10f));
+        assert!(!text.contains(0x110));
+        assert!(!text.contains(0x1000));
+
+        let zero_based = TextSection { start: 0, size: 16 };
+        assert!(zero_based.contains(0));
+        assert!(zero_based.contains(4));
+        assert!(!zero_based.contains(0x1000));
+    }
 }

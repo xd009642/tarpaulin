@@ -14,4 +14,12 @@ mod tests {
         let result = add(2, 2);
         assert_eq!(result, 4);
     }
+
+    /// Runtime values should match the environment Cargo supplied to rustc.
+    #[test]
+    fn cargo_env_precedence() {
+        assert_eq!(env::var("DEFAULT_VAR").as_deref(), Ok(env!("DEFAULT_VAR")));
+        assert_eq!(env::var("FORCED_VAR").as_deref(), Ok("configured"));
+        assert_eq!(env::var("RUST_TEST_THREADS").as_deref(), Ok("2"));
+    }
 }

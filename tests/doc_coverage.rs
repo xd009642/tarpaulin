@@ -79,6 +79,21 @@ fn doc_test_panics() {
     assert!(res.total_covered() > 0);
     assert_eq!(res.total_covered(), res.total_coverable());
 
+    // This fixture has no ignored tests. The expected panic must still pass,
+    // and neither doctest should contribute its line hits twice.
+    let mut with_ignored = config.clone();
+    with_ignored.run_ignored = true;
+    with_ignored.set_profraw_folder(PathBuf::from("doc_test_panics_ignored"));
+    let (ignored_res, ret) =
+        launch_tarpaulin(&with_ignored, &None).expect("run doctests with --ignored");
+    assert_eq!(ret, 0, "expected panic should pass with --ignored");
+    assert!(
+        res.all_traces()
+            .map(|t| (t.line, &t.stats))
+            .eq(ignored_res.all_traces().map(|t| (t.line, &t.stats))),
+        "--ignored should leave doctest hit counts unchanged"
+    );
+
     config.run_types = vec![RunType::Tests];
     config.set_profraw_folder(PathBuf::from("doc_test_panics_2"));
 

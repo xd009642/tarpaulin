@@ -45,20 +45,11 @@ fn is_hidden(entry: &Path, root: &Path) -> bool {
     }
 }
 
-/// If `CARGO_HOME` is set filters out all folders within `CARGO_HOME`
-fn is_cargo_home(entry: &Path, root: &Path) -> bool {
-    match var("CARGO_HOME") {
-        Ok(s) => {
-            let path = Path::new(&s);
-            if path.is_absolute() && entry.starts_with(path) {
-                true
-            } else {
-                let home = root.join(path);
-                entry.starts_with(home)
-            }
-        }
-        _ => false,
-    }
+/// An empty or `.` Cargo home resolves to the project root. Filtering that
+/// directory would prune the entire source walk.
+fn is_cargo_home(entry: &Path, root: &Path, home: &Path) -> bool {
+    let home = root.join(home);
+    home != root && entry.starts_with(home)
 }
 
 fn is_part_of_project(e: &Path, root: &Path) -> bool {
@@ -78,11 +69,12 @@ pub fn is_coverable_file_path(
     target: impl AsRef<Path>,
 ) -> bool {
     let e = path.as_ref();
+    let root = root.as_ref();
     let ignorable_paths = !(is_target_folder(e, target.as_ref())
-        || is_hidden(e, root.as_ref())
-        || is_cargo_home(e, root.as_ref()));
+        || is_hidden(e, root)
+        || var("CARGO_HOME").is_ok_and(|home| is_cargo_home(e, root, Path::new(&home))));
 
-    ignorable_paths && is_part_of_project(e, root.as_ref())
+    ignorable_paths && is_part_of_project(e, root)
 }
 
 pub fn get_source_walker(config: &Config) -> impl Iterator<Item = DirEntry> + '_ {
@@ -258,6 +250,29 @@ mod tests {
             "/foo",
             "/foo/target"
         ));
+    }
+
+    /// The walker must be able to enter the project before it can find source files.
+    #[test]
+    fn cargo_home_does_not_exclude_the_project_root() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for home in [Path::new(""), Path::new("."), root] {
+            assert!(!is_cargo_home(root, root, home), "CARGO_HOME={home:?}");
+            assert!(!is_cargo_home(&root.join("src/lib.rs"), root, home));
+        }
+    }
+
+    /// A separate Cargo home within the project still contains dependency sources.
+    #[test]
+    fn nested_cargo_home_excludes_its_contents() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let cache = root.join("cargo-cache");
+        let dependency = cache.join("registry/src/lib.rs");
+        for home in [Path::new("cargo-cache"), &cache] {
+            assert!(is_cargo_home(&cache, root, home));
+            assert!(is_cargo_home(&dependency, root, home));
+            assert!(!is_cargo_home(&root.join("src/lib.rs"), root, home));
+        }
     }
 
     #[test]

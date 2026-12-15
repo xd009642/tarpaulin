@@ -215,23 +215,36 @@ impl SourceAnalysis {
     }
 
     fn visit_if(&mut self, if_block: &ExprIf, ctx: &Context) -> SubResult {
-        // an if expression is unreachable iff both its branches are unreachable
+        let condition = self.process_expr(&if_block.cond, ctx);
 
-        let mut reachable = self.process_expr(&if_block.cond, ctx);
-        reachable += self.visit_block(&if_block.then_branch, ctx);
-        if let Some((_, ref else_block)) = if_block.else_branch {
-            reachable += self.process_expr(else_block, ctx);
-        } else {
-            // an empty else branch is reachable
-            reachable += SubResult::Ok;
-        }
-        if reachable.is_unreachable() {
-            let analysis = self.get_line_analysis(ctx.file.to_path_buf());
-            analysis.ignore_tokens(if_block);
-            SubResult::Unreachable
-        } else {
-            reachable
-        }
+        // Ignoring a block or an inline macro can also erase the condition on
+        // the same line, even when a generic function forces it into coverage.
+        let line = if_block.cond.span().end().line;
+        let lines = self.lines.get(ctx.file);
+        let was_ignored = lines.is_some_and(|lines| lines.should_ignore(line));
+        let was_forced = lines.is_some_and(|lines| lines.is_force_covered(line));
+
+        let then_result = self.visit_block(&if_block.then_branch, ctx);
+        let else_result = if_block
+            .else_branch
+            .as_ref()
+            .map_or(SubResult::Ok, |(_, expr)| self.process_expr(expr, ctx));
+
+        // The branches are alternatives. Only the condition always runs.
+        let branches = match (then_result, else_result) {
+            (SubResult::Unreachable, other) | (other, SubResult::Unreachable) => {
+                if other.is_reachable() && !was_ignored {
+                    let analysis = self.get_line_analysis(ctx.file.to_path_buf());
+                    analysis.ignore.remove(&Lines::Line(line));
+                    if was_forced {
+                        analysis.cover.insert(line);
+                    }
+                }
+                other
+            }
+            _ => then_result + else_result,
+        };
+        condition + branches
     }
 
     fn visit_while(&mut self, whl: &ExprWhile, ctx: &Context) -> SubResult {
@@ -315,12 +328,14 @@ impl SourceAnalysis {
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                 analysis.add_to_ignore(lines);
             }
-            self.process_expr(&call.func, ctx);
+            // The callee can be known to be unreachable, as with unreachable_unchecked().
+            if self.process_expr(&call.func, ctx).is_unreachable() {
+                return SubResult::Unreachable;
+            }
         } else {
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             analysis.ignore_tokens(call);
         }
-        // We can't guess if a callable would actually be unreachable
         SubResult::Ok
     }
 

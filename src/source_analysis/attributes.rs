@@ -20,7 +20,7 @@ impl SourceAnalysis {
         let mut check_cover = true;
         for attr in attrs {
             analysis.ignore_tokens(attr);
-            if check_cfg_attr(&attr.meta) {
+            if check_cfg_attr(&attr.meta, ctx) {
                 check_cover = false;
             } else if attr.meta.path().is_ident("cfg") {
                 if eval_cfg_attr(&attr.meta, ctx) == Some(false) {
@@ -155,7 +155,7 @@ fn active_features(ctx: &Context<'_>) -> HashSet<String> {
     }
 
     if let Some(features) = ctx.config.features.as_ref() {
-        for feature in features.split_ascii_whitespace() {
+        for feature in features.split(',').flat_map(str::split_ascii_whitespace) {
             let feature = feature
                 .rsplit_once('/')
                 .map_or(feature, |(_, feature)| feature);
@@ -205,7 +205,7 @@ fn add_feature(
     }
 }
 
-pub(crate) fn check_cfg_attr(attr: &Meta) -> bool {
+pub(crate) fn check_cfg_attr(attr: &Meta, ctx: &Context<'_>) -> bool {
     tracing::trace!("cfg attr: {}", attr.to_token_stream());
     let mut ignore_span = false;
     let id = attr.path();
@@ -257,7 +257,7 @@ pub(crate) fn check_cfg_attr(attr: &Meta) -> bool {
             });
         }
     } else if predicates::is_test_attribute(id) {
-        ignore_span = true;
+        ignore_span = !ctx.config.include_tests();
     } else {
         let skip_attrs = &["tarpaulin", "skip"];
         let mut n = 0;
