@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Resolve DWARF 5 source paths for ptrace coverage
 - Treat `unreachable_unchecked()` like `unreachable!()` in coverage analysis
 - Honor `--include-tests` for `#[rstest]` and `#[wasm_bindgen_test]` functions
 - Honor `--follow-exec`, `--fail-immediately`, `--avoid-cfg-tarpaulin` and `--command` with config files
