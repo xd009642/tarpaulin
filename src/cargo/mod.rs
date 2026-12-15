@@ -895,6 +895,14 @@ fn deduplicate_flags(flags: Vec<String>) -> Vec<String> {
     let mut result = Vec::new();
     let mut flags = flags.into_iter();
     while let Some(mut flag) = flags.next() {
+        // Keep separate values with their options. Two paths such as native=a and
+        // native=b would otherwise share the same deduplication key.
+        if matches!(flag.as_str(), "-L" | "-l" | "--check-cfg") {
+            result.push(flag);
+            result.extend(flags.next());
+            continue;
+        }
+
         // Compare separate option/value pairs with their joined spelling, e.g. -C opt-level=2.
         if matches!(flag.as_str(), "--cfg" | "-C" | "-Z" | "-W" | "-A" | "-D")
             && let Some(value) = flags.next()
@@ -910,8 +918,12 @@ fn deduplicate_flags(flags: Vec<String>) -> Vec<String> {
         } else {
             flag.split_once('=').map_or(flag.as_str(), |(key, _)| key)
         };
-        // Each link argument is passed separately to the linker, in order.
-        if key == "-Clink-arg" || seen.insert(key.to_owned()) {
+        // Order and even exact repeats can matter when enabling and disabling features.
+        if key.starts_with("-L")
+            || key.starts_with("-l")
+            || matches!(key, "--check-cfg" | "-Clink-arg" | "-Ctarget-feature")
+            || seen.insert(key.to_owned())
+        {
             result.push(flag);
         }
     }
@@ -1149,6 +1161,28 @@ mod tests {
         version.minor = 58;
         version.channel = Channel::Stable;
         assert!(!version.supports_llvm_cov());
+    }
+
+    /// Repeated rustc and rustdoc options must keep their values in argument order.
+    #[test]
+    fn repeatable_flags_keep_their_values() {
+        for flags in [
+            "-L native=/opt/a -L native=/opt/b",
+            "-Lnative=/opt/a -Lnative=/opt/b",
+            "-l foo -l bar",
+            "-lstatic=foo -lstatic=bar",
+            "--check-cfg cfg(a) --check-cfg cfg(b)",
+            "--check-cfg=cfg(a) --check-cfg=cfg(b)",
+            "-Ctarget-feature=+avx -Ctarget-feature=+fma",
+            "-Ctarget-feature=+avx -Ctarget-feature=-avx -Ctarget-feature=+avx",
+        ] {
+            let args = split_flags(flags);
+            assert_eq!(deduplicate_flags(args.clone()), args);
+        }
+        assert_eq!(
+            deduplicate_flags(split_flags("-C target-feature=+avx -C target-feature=+fma")),
+            ["-Ctarget-feature=+avx", "-Ctarget-feature=+fma"]
+        );
     }
 
     #[test]
