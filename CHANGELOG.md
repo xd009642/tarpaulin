@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Respect Cargo `[env]` values with `force = true` when running tests
 - Preserve `fail-under` failures across configuration sections
 - Fix missing LCOV records after functions with no traced lines
 - Fix coverage exclusions for modules with raw identifiers
