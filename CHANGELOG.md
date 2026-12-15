@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep match guard coverage on the guard line when the pattern is ignored
 - Keep all ptrace breakpoint addresses when folding a multi-line statement into one logical line
 - Keep LLVM coverage from failing test binaries with `--no-fail-fast`
 - Include untraced source files in reports when a config section fails `fail-under`

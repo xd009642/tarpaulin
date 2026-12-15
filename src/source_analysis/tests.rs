@@ -581,6 +581,7 @@ fn match_arm_header_ignored_before_split_guard() {
     assert!(!lines.is_force_covered(3));
     // L4 `if x > 0 => {` — guard row, coverable via its region.
     assert!(!lines.should_ignore(4));
+    assert_eq!(analysis.lines.normalise(ctx.file, 4).1, 4);
 }
 
 // Rule under test: the `loop` keyword line must be ignored in force-covered
