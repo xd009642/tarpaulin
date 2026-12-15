@@ -217,7 +217,7 @@ fn get_env_vars(
     }
     envars.insert(
         "RUSTFLAGS".to_string(),
-        crate::cargo::build_rust_flags(config, cargo_config),
+        crate::cargo::build_rust_args(config, cargo_config).join(" "),
     );
 
     envars
