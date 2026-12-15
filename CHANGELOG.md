@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Preserve `fail-under` failures across configuration sections
 - Fix missing LCOV records after functions with no traced lines
 - Fix coverage exclusions for modules with raw identifiers
 - Fix `--ignored` failures on `should_panic` doctests

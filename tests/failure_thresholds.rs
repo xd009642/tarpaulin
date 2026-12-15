@@ -1,7 +1,7 @@
 use crate::utils::get_test_path;
 use cargo_tarpaulin::run;
 use cargo_tarpaulin::{
-    config::{Config, OutputFile},
+    config::{Config, OutputFile, TraceEngine},
     errors::RunError,
 };
 use rusty_fork::rusty_fork_test;
@@ -50,6 +50,32 @@ fn coverage_above_threshold() {
     let result = run(&[config]);
 
     assert!(result.is_ok());
+}
+
+/// A section's failure must survive a later section with a passing or absent threshold.
+#[test]
+fn threshold_failure_is_independent_of_section_order() {
+    let project = get_test_path("simple_project");
+    env::set_current_dir(&project).expect("enter simple_project fixture");
+    let section = |name: &str, limit| {
+        let mut config = Config::default();
+        config.name = name.to_owned();
+        config.set_manifest(project.join("Cargo.toml"));
+        config.set_engine(TraceEngine::Llvm);
+        config.set_clean(false);
+        config.post_test_delay = None;
+        config.set_profraw_folder(PathBuf::from(format!("threshold_order_{name}")));
+        config.fail_under = limit;
+        config
+    };
+
+    for (a, b) in [(None, Some(100.0)), (Some(100.0), None), (Some(100.0), Some(1.0))] {
+        let result = run(&[section("a", a), section("b", b), section("report", None)]);
+        assert!(
+            matches!(result, Err(RunError::BelowThreshold(_, 100.0))),
+            "expected the 100% threshold to fail for {a:?}, {b:?}, got {result:?}"
+        );
+    }
 }
 
 #[test]
