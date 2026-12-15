@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Calculate each Cobertura package's line rate from its own classes, excluding subpackages
 - Re-arm ptrace breakpoints after single-stepping so `--count` records repeated hits
 - Keep repeated `-L`, `-l`, `--check-cfg` and `-Ctarget-feature` arguments in order for rustc and rustdoc
 - Apply the host target's Cargo `rustflags` when building without `--target`

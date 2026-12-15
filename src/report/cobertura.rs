@@ -54,7 +54,7 @@ use quick_xml::{
 use chrono::offset::Utc;
 
 use crate::config::Config;
-use crate::traces::{CoverageStat, Trace, TraceMap};
+use crate::traces::{CoverageStat, Trace, TraceMap, amount_coverable, amount_covered};
 
 pub fn report(traces: &TraceMap, config: &Config) -> Result<(), Error> {
     let result = Report::render(config, traces)?;
@@ -286,10 +286,11 @@ fn render_packages(config: &Config, traces: &TraceMap) -> Vec<Package> {
 fn render_package(config: &Config, traces: &TraceMap, pkg: &Path) -> Package {
     let name = config.strip_base_dir(pkg).to_str().unwrap().to_string();
 
-    let line_cover = traces.covered_in_path(pkg) as f64;
-    let coverable = traces.coverable_in_path(pkg);
+    let files = traces.iter().filter(|(file, _)| file.parent() == Some(pkg));
+    let package_traces = files.clone().flat_map(|(_, traces)| traces);
+    let coverable = amount_coverable(package_traces.clone());
     let line_rate = if coverable > 0 {
-        line_cover / (coverable as f64)
+        amount_covered(package_traces) as f64 / coverable as f64
     } else {
         0.0
     };
@@ -299,7 +300,9 @@ fn render_package(config: &Config, traces: &TraceMap, pkg: &Path) -> Package {
         line_rate,
         branch_rate: 0.0,
         complexity: 0.0,
-        classes: render_classes(config, traces, pkg),
+        classes: files
+            .filter_map(|(file, traces)| render_class(config, traces, file))
+            .collect(),
     }
 }
 
@@ -314,15 +317,6 @@ struct Class {
     methods: Vec<Method>,
 }
 
-fn render_classes(config: &Config, traces: &TraceMap, pkg: &Path) -> Vec<Class> {
-    traces
-        .files()
-        .iter()
-        .filter(|x| x.parent() == Some(pkg))
-        .filter_map(|x| render_class(config, traces, x))
-        .collect()
-}
-
 // TODO: Cobertura distinguishes between lines outside methods, and methods
 // (which also contain lines). As there is currently no way to get traces from
 // a particular function only, all traces are put into lines, and the vector
@@ -331,7 +325,7 @@ fn render_classes(config: &Config, traces: &TraceMap, pkg: &Path) -> Vec<Class> 
 // Until this is fixed, the render_method function will panic if called, as it
 // cannot be properly implemented.
 //
-fn render_class(config: &Config, traces: &TraceMap, file: &Path) -> Option<Class> {
+fn render_class(config: &Config, traces: &[Trace], file: &Path) -> Option<Class> {
     let name = file
         .file_stem()
         .map(|x| x.to_str().unwrap())
@@ -339,13 +333,13 @@ fn render_class(config: &Config, traces: &TraceMap, file: &Path) -> Option<Class
         .to_string();
 
     let file_name = config.strip_base_dir(file).to_str().unwrap().to_string();
-    let coverable = traces.coverable_in_path(file);
+    let coverable = amount_coverable(traces.iter());
     if coverable == 0 {
         None
     } else {
-        let covered = traces.covered_in_path(file) as f64;
+        let covered = amount_covered(traces.iter()) as f64;
         let line_rate = covered / coverable as f64;
-        let lines = traces.get_child_traces(file).map(render_line).collect();
+        let lines = traces.iter().map(render_line).collect();
 
         Some(Class {
             name,
@@ -417,6 +411,32 @@ mod tests {
     use crate::traces::*;
     use std::collections::HashSet;
     use std::path::PathBuf;
+
+    /// A package counts lines across its own classes, regardless of nested packages.
+    #[test]
+    fn package_line_rate_only_counts_direct_classes() {
+        let mut map = TraceMap::new();
+        let mut hit = Trace::new_stub(1);
+        hit.stats = CoverageStat::Line(3);
+        map.add_trace(Path::new("src/lib.rs"), hit);
+        for file in ["src/other.rs", "src/a/b.rs"] {
+            map.add_trace(Path::new(file), Trace::new_stub(1));
+            map.add_trace(Path::new(file), Trace::new_stub(2));
+        }
+
+        let report = Report::render(&Config::default(), &map).expect("render Cobertura report");
+        let package = |dir: &str| {
+            report
+                .packages
+                .iter()
+                .find(|pkg| Path::new(&pkg.name) == Path::new(dir))
+                .expect("directory should have a package")
+        };
+        assert_eq!(package("src").classes.len(), 2);
+        assert_eq!(package("src").line_rate, 1.0 / 3.0);
+        assert_eq!(package("src/a").line_rate, 0.0);
+        assert_eq!(report.line_rate, 1.0 / 5.0);
+    }
 
     #[test]
     fn package_coverage() {
