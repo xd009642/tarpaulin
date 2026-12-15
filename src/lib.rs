@@ -299,7 +299,9 @@ pub fn launch_tarpaulin(
                     res.1
                 };
             }
-            if config.run_ignored {
+            // Rustdoc selects the examples when it builds the doctest binaries.
+            // Passing --ignored to them would just rerun the same examples.
+            if config.run_ignored && exe.run_type() != Some(RunType::Doctests) {
                 let coverage = get_test_coverage(
                     exe,
                     &other_bins,

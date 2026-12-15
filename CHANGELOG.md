@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Fix `--ignored` failures on `should_panic` doctests
 - Fix markdown rendering of paths with linebreak characters present
 - Fix incorrect length calculation in source analysis
 - Handle all types of feature separators in `cfg(feature)`
