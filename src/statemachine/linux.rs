@@ -447,19 +447,18 @@ impl<'a> LinuxData<'a> {
             "Initialising process: {}, address offset: 0x{:x}",
             pid, offset
         );
+        // ptrace transfers whole words, but each breakpoint patches only its
+        // own instruction. Only an exact PC match makes attribution ambiguous.
         let mut clashes = HashSet::new();
         for trace in traces.all_traces() {
-            for addr in &trace.address {
-                if clashes.contains(&align_address(*addr)) {
-                    trace!(
-                        "Skipping {} as it clashes with previously disabled breakpoints",
-                        addr
-                    );
+            for &addr in &trace.address {
+                let pc = addr + offset;
+                if clashes.contains(&pc) {
                     continue;
                 }
-                match Breakpoint::new(pid, *addr + offset, self.event_source.clone()) {
+                match Breakpoint::new(pid, pc, self.event_source.clone()) {
                     Ok(bp) => {
-                        let _ = breakpoints.insert(*addr + offset, bp);
+                        breakpoints.insert(pc, bp);
                     }
                     Err(Errno::EIO) => {
                         return Err(RunError::TestRuntime(
@@ -469,21 +468,12 @@ impl<'a> LinuxData<'a> {
                     }
                     Err(NixErr::UnknownErrno) => {
                         debug!("Instrumentation address clash, ignoring 0x{:x}", addr);
-                        // Now to avoid weird false positives lets get rid of the other breakpoint
-                        // at this address.
-                        let aligned = align_address(*addr);
-                        clashes.insert(aligned);
-                        breakpoints.retain(|address, breakpoint| {
-                            if align_address(*address - offset) == aligned {
-                                trace!("Disabling clashing breakpoint");
-                                if let Err(e) = breakpoint.disable(pid) {
-                                    error!("Unable to disable breakpoint: {}", e);
-                                }
-                                false
-                            } else {
-                                true
-                            }
-                        });
+                        clashes.insert(pc);
+                        if let Some(mut breakpoint) = breakpoints.remove(&pc)
+                            && let Err(e) = breakpoint.disable(pid)
+                        {
+                            error!("Unable to disable breakpoint: {}", e);
+                        }
                     }
                     Err(_) => {
                         return Err(RunError::TestRuntime(
@@ -868,6 +858,58 @@ mod tests {
         fn actions(&self) -> Vec<TraceAction> {
             self.source.action_log()
         }
+    }
+
+    /// A shared instruction must not suppress a neighbour in the same ptrace word,
+    /// whether the neighbour is instrumented before or after the clash.
+    #[test]
+    fn shared_address_keeps_neighbour_breakpoint() {
+        let shared = 1000;
+        let neighbour = shared + BREAKPOINT_INSTRUCTION_SIZE;
+        for line in [7, 4] {
+            let source = MockEventSource::build()
+                .process(100)
+                .signal(Signal::SIGTRAP)
+                .breakpoint(neighbour)
+                .exit(0)
+                .finish();
+            let result = LinuxSimulation::new(100, source)
+                .with_trace(shared, 5)
+                .with_trace(shared, 6)
+                .with_trace(neighbour, line)
+                .run();
+
+            assert_eq!(result.covered_hits(neighbour), 1, "line {line}");
+        }
+    }
+
+    /// The mock delivers scripted traps regardless of the image. Check the
+    /// installed instructions before any hit can change them.
+    #[test]
+    fn only_the_unambiguous_instruction_is_patched() {
+        let shared = 1000;
+        let neighbour = shared + BREAKPOINT_INSTRUCTION_SIZE;
+        let source = MockEventSource::build()
+            .process(100)
+            .signal(Signal::SIGTRAP)
+            .exit(0)
+            .with_image_byte(shared, 0x90)
+            .finish();
+        let result = LinuxSimulation::new(100, source)
+            .with_trace(shared, 5)
+            .with_trace(neighbour, 6)
+            .with_trace(shared, 7)
+            .with_trace(shared, 8)
+            .run();
+
+        let word = result
+            .source
+            .read_address(Pid::from_raw(100), shared)
+            .expect("read the instrumented word");
+        assert_eq!(
+            word as u64,
+            0x90 | (BREAKPOINT_INSTRUCTION << (8 * BREAKPOINT_INSTRUCTION_SIZE))
+        );
     }
 
     #[test]

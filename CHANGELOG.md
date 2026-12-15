@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Preserve neighbouring ptrace breakpoints when multiple lines share an instruction address
 - Resolve DWARF 5 source paths for ptrace coverage
 - Treat `unreachable_unchecked()` like `unreachable!()` in coverage analysis
 - Honor `--include-tests` for `#[rstest]` and `#[wasm_bindgen_test]` functions
