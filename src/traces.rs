@@ -306,7 +306,7 @@ impl TraceMap {
         {
             if let CoverageStat::Line(ref mut x) = trace.stats {
                 trace!("Incrementing hit count for trace");
-                *x += 1;
+                *x = x.saturating_add(1);
             }
         }
     }
@@ -445,6 +445,21 @@ mod tests {
         assert_eq!(&t + &n, t);
         assert_eq!(&n + &f, f);
         assert_eq!(&n + &n, n);
+    }
+
+    /// A line stays covered when another hit arrives at the maximum count.
+    #[test]
+    fn increment_hit_saturates() {
+        let mut map = TraceMap::new();
+        let mut trace = Trace::new(1, HashSet::from([0x10]), 1);
+        trace.stats = CoverageStat::Line(u64::MAX - 1);
+        map.add_trace(Path::new("file.rs"), trace);
+
+        for _ in 0..2 {
+            map.increment_hit(0x10);
+            let trace = map.get_trace(0x10).expect("trace at 0x10");
+            assert_eq!(trace.stats, CoverageStat::Line(u64::MAX));
+        }
     }
 
     #[test]

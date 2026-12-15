@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Prevent line hit counts from overflowing in `TraceMap::increment_hit`
 - Ignore DWARF line addresses outside the `.text` section
 - Respect Cargo `[env]` values with `force = true` when running tests
 - Preserve `fail-under` failures across configuration sections
