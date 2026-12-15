@@ -2265,6 +2265,47 @@ fn unreachable_branch_shares_condition_line() {
     assert!(lines.is_force_covered(2));
 }
 
+/// A tail call to `unreachable_unchecked` excludes the function only if no branch returns.
+#[test]
+fn unreachable_unchecked_propagates_to_function() {
+    for source in [
+        "fn impossible(x: u32) -> u32 {
+            let y = x + 1;
+            unsafe { std::hint::unreachable_unchecked() }
+        }",
+        "fn impossible(c: bool) -> u32 {
+            if c {
+                unsafe { std::hint::unreachable_unchecked() }
+            } else {
+                unsafe { core::hint::unreachable_unchecked() }
+            }
+        }",
+    ] {
+        let lines = analyse_source(source);
+        for line in 1..=source.lines().count() {
+            assert!(lines.should_ignore(line), "line {line} in {source}");
+        }
+    }
+}
+
+/// An unchecked fallback must not hide the branch that returns a value.
+#[test]
+fn unreachable_unchecked_keeps_reachable_branch() {
+    let lines = analyse_source(
+        "fn value(x: Option<u32>) -> u32 {
+            if let Some(v) = x {
+                v
+            } else {
+                unsafe { std::hint::unreachable_unchecked() }
+            }
+        }",
+    );
+    for line in [1, 2, 3] {
+        assert!(!lines.should_ignore(line), "line {line} is reachable");
+    }
+    assert!(lines.should_ignore(5));
+}
+
 #[test]
 fn unreachable_propagate() {
     let config = Config::default();

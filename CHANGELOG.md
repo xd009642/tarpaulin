@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Treat `unreachable_unchecked()` like `unreachable!()` in coverage analysis
 - Honor `--include-tests` for `#[rstest]` and `#[wasm_bindgen_test]` functions
 - Honor `--follow-exec`, `--fail-immediately`, `--avoid-cfg-tarpaulin` and `--command` with config files
 - Prevent line hit counts from overflowing in `TraceMap::increment_hit`

@@ -328,12 +328,14 @@ impl SourceAnalysis {
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                 analysis.add_to_ignore(lines);
             }
-            self.process_expr(&call.func, ctx);
+            // The callee can be known to be unreachable, as with unreachable_unchecked().
+            if self.process_expr(&call.func, ctx).is_unreachable() {
+                return SubResult::Unreachable;
+            }
         } else {
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             analysis.ignore_tokens(call);
         }
-        // We can't guess if a callable would actually be unreachable
         SubResult::Ok
     }
 
