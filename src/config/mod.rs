@@ -175,6 +175,7 @@ pub struct Config {
     #[serde(skip_deserializing, skip_serializing)]
     pub metadata: RefCell<Option<Metadata>>,
     /// Don't pass --cfg=tarpaulin to the 'RUSTFLAG'
+    #[serde(alias = "avoid-cfg-tarpaulin")]
     pub avoid_cfg_tarpaulin: bool,
     /// Colouring of logging
     pub color: Color,
@@ -200,8 +201,10 @@ pub struct Config {
     /// coverage
     objects: Vec<PathBuf>,
     /// Joined to target/tarpaulin to store profraws
+    #[serde(alias = "profraw-folder")]
     profraw_folder: PathBuf,
     /// Option to fail immediately after a single test fails
+    #[serde(alias = "fail-immediately")]
     pub fail_immediately: bool,
     /// Log to stderr instead
     pub stderr: bool,
@@ -1245,6 +1248,33 @@ mod tests {
 
         a.merge(&b);
         assert!(a.all);
+    }
+
+    /// Both the sample tarpaulin.toml keys and their original underscore spellings work.
+    #[test]
+    fn execution_options_from_toml() {
+        let sections = Config::parse_config_toml(
+            r#"
+            [documented]
+            avoid-cfg-tarpaulin = true
+            fail-immediately = true
+            profraw-folder = "profiles"
+
+            [legacy]
+            avoid_cfg_tarpaulin = true
+            fail_immediately = true
+            profraw_folder = "profiles"
+            "#,
+        )
+        .expect("parse execution options");
+
+        assert_eq!(sections.len(), 2);
+        for mut config in sections {
+            config.set_target_dir(PathBuf::from("target"));
+            assert!(config.avoid_cfg_tarpaulin);
+            assert!(config.fail_immediately);
+            assert_eq!(config.profraw_dir(), Path::new("target/tarpaulin/profiles"));
+        }
     }
 
     /// Explicit CLI options apply to every section of the config file.

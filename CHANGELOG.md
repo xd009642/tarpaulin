@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Read `avoid-cfg-tarpaulin`, `fail-immediately` and `profraw-folder` from `tarpaulin.toml`
 - Calculate each Cobertura package's line rate from its own classes, excluding subpackages
 - Re-arm ptrace breakpoints after single-stepping so `--count` records repeated hits
 - Keep repeated `-L`, `-l`, `--check-cfg` and `-Ctarget-feature` arguments in order for rustc and rustdoc
