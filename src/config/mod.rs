@@ -118,6 +118,9 @@ pub struct Config {
     pub offline: bool,
     /// Cargo subcommand to run. So far only test and build are supported
     pub command: Mode,
+    /// Distinguishes an explicit `--command test` from the CLI default during merging.
+    #[serde(skip)]
+    command_explicit: bool,
     /// Types of tests for tarpaulin to collect coverage on
     #[serde(rename = "run-types")]
     pub run_types: Vec<RunType>,
@@ -213,6 +216,7 @@ impl Default for Config {
         Config {
             name: String::new(),
             command: Mode::Test,
+            command_explicit: false,
             run_types: vec![],
             manifest: default_manifest(),
             config: None,
@@ -311,6 +315,7 @@ impl From<ConfigArgs> for ConfigWrapper {
             root: args.root,
             engine: RefCell::new(args.engine),
             command: args.command.unwrap_or(Mode::Test),
+            command_explicit: args.command.is_some(),
             verbose: args.logging.verbose || args.logging.debug,
             debug: args.logging.debug,
             dump_traces: args.logging.debug || args.logging.dump_traces,
@@ -634,6 +639,9 @@ impl Config {
             self.verbose = other.verbose;
         }
         self.no_run |= other.no_run;
+        self.follow_exec |= other.follow_exec;
+        self.fail_immediately |= other.fail_immediately;
+        self.avoid_cfg_tarpaulin |= other.avoid_cfg_tarpaulin;
         self.no_default_features |= other.no_default_features;
         self.ignore_panics |= other.ignore_panics;
         // Since true is the default
@@ -675,6 +683,10 @@ impl Config {
         let other_engine = *other.engine.borrow();
         if other_engine.is_some() {
             self.engine.replace(other_engine);
+        }
+        if other.command_explicit || other.command != Mode::Test {
+            self.command = other.command;
+            self.command_explicit = other.command_explicit;
         }
         self.all |= other.all;
         self.frozen |= other.frozen;
@@ -1233,6 +1245,51 @@ mod tests {
 
         a.merge(&b);
         assert!(a.all);
+    }
+
+    /// Explicit CLI options apply to every section of the config file.
+    #[test]
+    fn cli_execution_options_apply_to_each_section() {
+        let args = TarpaulinCli::parse_from([
+            "tarpaulin",
+            "--ignore-config",
+            "--follow-exec",
+            "--fail-immediately",
+            "--avoid-cfg-tarpaulin",
+            "--command",
+            "build",
+        ]);
+        let cli = ConfigWrapper::from(args.config).0.remove(0);
+        let sections = Config::parse_config_toml("[a]\nverbose = true\n[b]\ncommand = 'Test'")
+            .expect("parse config sections");
+        let merged = Config::get_config_vec(Ok(sections), cli).0;
+        assert_eq!(merged.len(), 2);
+        for config in merged {
+            assert!(config.follow_exec);
+            assert!(config.fail_immediately);
+            assert!(config.avoid_cfg_tarpaulin);
+            assert_eq!(config.command, Mode::Build);
+        }
+    }
+
+    /// The default command must only override a file's command when requested.
+    #[test]
+    fn explicit_test_command_overrides_build() {
+        for (options, expected) in [
+            (vec!["tarpaulin", "--ignore-config"], Mode::Build),
+            (
+                vec!["tarpaulin", "--ignore-config", "--command", "test"],
+                Mode::Test,
+            ),
+        ] {
+            let args = TarpaulinCli::parse_from(options);
+            let cli = ConfigWrapper::from(args.config).0.remove(0);
+            let mut config: Config = toml::from_str("command = 'Build'\nfollow-exec = true")
+                .expect("parse build config");
+            config.merge(&cli);
+            assert_eq!(config.command, expected);
+            assert!(config.follow_exec);
+        }
     }
 
     #[test]
