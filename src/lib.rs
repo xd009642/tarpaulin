@@ -131,7 +131,7 @@ pub fn trace(configs: &[Config]) -> Result<(TraceMap, i32), RunError> {
 
     if let Some(error) = threshold_error {
         // Still generate the report, preserving the threshold failure if reporting fails.
-        let _ = report_tracemap(configs, tracemap);
+        let _ = report_project(configs, tracemap);
         Err(error)
     } else if ret == 0 {
         tarpaulin_result.map(|_| (tracemap, fail_fast_ret))
@@ -197,8 +197,8 @@ pub fn run(configs: &[Config]) -> Result<(), RunError> {
             );
         }
     }
-    let (tracemap, ret) = collect_tracemap(configs)?;
-    report_tracemap(configs, tracemap)?;
+    let (tracemap, ret) = trace(configs)?;
+    report_project(configs, tracemap)?;
     if ret != 0 {
         // So we had a test fail in a way where we still want to report coverage so since we've now
         // done that we can return the test failed error.
@@ -208,16 +208,14 @@ pub fn run(configs: &[Config]) -> Result<(), RunError> {
     }
 }
 
-fn collect_tracemap(configs: &[Config]) -> Result<(TraceMap, i32), RunError> {
-    let (mut tracemap, ret) = trace(configs)?;
-    if !configs.is_empty() {
+fn report_project(configs: &[Config], mut tracemap: TraceMap) -> Result<(), RunError> {
+    if let Some(config) = configs.first() {
         // Assumption: all configs are for the same project
-        for dir in get_source_walker(&configs[0]) {
-            tracemap.add_file(dir.path());
+        for file in get_source_walker(config) {
+            tracemap.add_file(file.path());
         }
     }
-
-    Ok((tracemap, ret))
+    report_tracemap(configs, tracemap)
 }
 
 pub fn report_tracemap(configs: &[Config], mut tracemap: TraceMap) -> Result<(), RunError> {

@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Include untraced source files in reports when a config section fails `fail-under`
 - Preserve neighbouring ptrace breakpoints when multiple lines share an instruction address
 - Resolve DWARF 5 source paths for ptrace coverage
 - Treat `unreachable_unchecked()` like `unreachable!()` in coverage analysis
