@@ -14,6 +14,19 @@ use tracing::{debug, error, trace, warn};
 /// Describes a function as `low_pc`, `high_pc` and bool representing `is_test`.
 type FuncDesc = (u64, u64, FunctionType, Option<String>);
 
+struct TextSection {
+    start: u64,
+    size: u64,
+}
+
+impl TextSection {
+    fn contains(&self, address: u64) -> bool {
+        address
+            .checked_sub(self.start)
+            .is_some_and(|offset| offset < self.size)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum FunctionType {
     Generated,
@@ -149,6 +162,7 @@ fn get_addresses_from_program<R, Offset>(
     prog: IncompleteLineProgram<R>,
     debug_strs: &DebugStr<R>,
     entries: &[(u64, LineType, &Option<String>)],
+    text: &TextSection,
     config: &Config,
     result: &mut HashMap<SourceLocation, Vec<TracerData>>,
 ) -> Result<()>
@@ -167,6 +181,12 @@ where
             }
             // If this row isn't useful move on
             if !ln_row.is_stmt() || ln_row.line().is_none() {
+                continue;
+            }
+            // Linkers can leave DWARF rows for discarded code. Skip them before
+            // creating a source location that would count as a missed line.
+            let address = ln_row.address();
+            if !text.contains(address) {
                 continue;
             }
             if let Some(file) = ln_row.file(header) {
@@ -188,7 +208,6 @@ where
                         continue;
                     }
                     if is_coverable_file_path(&path, &project, &config.target_dir()) {
-                        let address = ln_row.address();
                         let (desc, fn_name) = entries
                             .iter()
                             .filter(|&&(addr, _, _)| addr == address)
@@ -244,7 +263,11 @@ fn get_line_addresses<'data>(
     let debug_line = DebugLine::new(debug_line.data().map_err(io_err)?, endian);
 
     trace!("Reading .text");
-    let base_addr = obj.section_by_name(".text").ok_or(Error::Io)?;
+    let section = obj.section_by_name(".text").ok_or(Error::Io)?;
+    let text = TextSection {
+        start: section.address(),
+        size: section.size(),
+    };
 
     trace!("Reading DebugInfo units");
     let mut iter = debug_info.units();
@@ -272,9 +295,14 @@ fn get_line_addresses<'data>(
             let prog = debug_line.program(offset, addr_size, None, None)?; // Here?
             let mut temp_map: HashMap<SourceLocation, Vec<TracerData>> = HashMap::new();
 
-            if let Err(e) =
-                get_addresses_from_program(prog, &debug_strings, &entries, config, &mut temp_map)
-            {
+            if let Err(e) = get_addresses_from_program(
+                prog,
+                &debug_strings,
+                &entries,
+                &text,
+                config,
+                &mut temp_map,
+            ) {
                 debug!("Potential issue reading test addresses {}", e);
             } else {
                 // Deduplicate addresses
@@ -303,11 +331,6 @@ fn get_line_addresses<'data>(
                     let mut fn_name = None;
                     for v in val.iter() {
                         if let Some(a) = v.address {
-                            if a < base_addr.address()
-                                && a >= (base_addr.address() + base_addr.size())
-                            {
-                                continue;
-                            }
                             address.insert(a);
                             trace!(
                                 "Adding trace at address 0x{:x} in {}:{}",
@@ -414,4 +437,29 @@ pub fn generate_tracemap(
             warn!("Stripping symbol information can prevent tarpaulin from working. If you want to do this pass `--engine=llvm`");
             io::Error::new(io::ErrorKind::InvalidData, "Error while parsing binary or DWARF info.")
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Only addresses in the half-open `.text` range can be used as breakpoints.
+    #[test]
+    fn text_section_filters_line_addresses() {
+        let text = TextSection {
+            start: 0x100,
+            size: 0x10,
+        };
+        assert!(!text.contains(0));
+        assert!(!text.contains(0xff));
+        assert!(text.contains(0x100));
+        assert!(text.contains(0x10f));
+        assert!(!text.contains(0x110));
+        assert!(!text.contains(0x1000));
+
+        let zero_based = TextSection { start: 0, size: 16 };
+        assert!(zero_based.contains(0));
+        assert!(zero_based.contains(4));
+        assert!(!zero_based.contains(0x1000));
+    }
 }
