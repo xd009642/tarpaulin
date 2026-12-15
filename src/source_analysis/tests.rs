@@ -2640,6 +2640,41 @@ fn ignore_trait_types() {
     assert!(lines.ignore.contains(&Lines::Line(5)));
 }
 
+/// Rust omits the `r#` prefix from both module filenames and parent directories.
+#[test]
+fn excluded_raw_modules_use_unprefixed_paths() {
+    let mut config = Config::default();
+    config.set_include_tests(false);
+    let ctx = Context {
+        config: &config,
+        file_contents: "
+            #[cfg(test)]
+            mod r#type;
+            mod r#async {
+                #[cfg(test)]
+                mod r#match;
+            }
+            #[cfg(test)]
+            mod r#loop {
+                mod r#move;
+            }
+        ",
+        file: Path::new("src/lib.rs"),
+        ignore_mods: RefCell::new(HashSet::new()),
+        symbol_stack: RefCell::new(Vec::new()),
+    };
+    let file = parse_file(ctx.file_contents).expect("parse raw module declarations");
+    let mut analysis = SourceAnalysis::new();
+    analysis.process_items(&file.items, &ctx);
+    let ignored = ctx.ignore_mods.into_inner();
+    for path in ["src/type.rs", "src/async/match.rs", "src/loop/move.rs"] {
+        assert!(
+            ignored.contains(Path::new(path)),
+            "{path} missing from {ignored:?}"
+        );
+    }
+}
+
 #[test]
 fn module_nesting_correct() {
     let config = Config::default();

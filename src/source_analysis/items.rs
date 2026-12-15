@@ -47,8 +47,8 @@ impl SourceAnalysis {
     fn ignore_nested_modules(&mut self, items: &[Item], ctx: &Context) {
         for item in items.iter() {
             if let Item::Mod(m) = item {
+                let _guard = ctx.push_to_symbol_stack(m.ident.to_string());
                 if let Some((_, ref items)) = m.content {
-                    let _guard = ctx.push_to_symbol_stack(m.ident.to_string());
                     self.ignore_nested_modules(items, ctx);
                 } else {
                     // ignore whole ass module
@@ -63,14 +63,7 @@ impl SourceAnalysis {
                         }
                         _ => {}
                     }
-                    for s in ctx.symbol_stack.borrow().iter() {
-                        p.push(s);
-                    }
-                    p.push(m.ident.to_string());
-                    if !p.exists() {
-                        p.set_extension("rs");
-                    }
-                    ctx.ignore_mods.borrow_mut().insert(p);
+                    record_ignored_module(ctx, p);
                 }
             }
         }
@@ -113,15 +106,7 @@ impl SourceAnalysis {
                         ctx.file
                     ),
                 }
-                let stack = ctx.symbol_stack.borrow();
-                for s in stack.iter().take(stack.len() - 1) {
-                    p.push(s);
-                }
-                p.push(module.ident.to_string());
-                if !p.exists() {
-                    p.set_extension("rs");
-                }
-                ctx.ignore_mods.borrow_mut().insert(p);
+                record_ignored_module(ctx, p);
             }
         }
     }
@@ -288,6 +273,17 @@ impl SourceAnalysis {
             analysis.ignore_tokens(impl_blk);
         }
     }
+}
+
+fn record_ignored_module(ctx: &Context, mut path: PathBuf) {
+    // Qualified names retain Rust's raw identifier syntax, but filenames do not.
+    for name in ctx.symbol_stack.borrow().iter() {
+        path.push(name.strip_prefix("r#").unwrap_or(name));
+    }
+    if !path.exists() {
+        path.set_extension("rs");
+    }
+    ctx.ignore_mods.borrow_mut().insert(path);
 }
 
 fn has_generic_arg<'a>(args: impl Iterator<Item = &'a FnArg>) -> bool {
