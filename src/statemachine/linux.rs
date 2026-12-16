@@ -739,6 +739,7 @@ impl<'a> LinuxData<'a> {
 
 #[cfg(test)]
 mod tests {
+    mod replay;
     use crate::process_handling::mock_event_source::{MockEventSource, TraceAction};
 
     use super::*;
@@ -779,14 +780,14 @@ mod tests {
         }
 
         fn run(self) -> SimulationResult {
-            self.run_result().unwrap()
+            self.run_result().expect("simulation failed")
         }
 
         fn run_result(mut self) -> Result<SimulationResult, RunError> {
             let source = Rc::new(self.source);
             let event_source: Rc<dyn EventSource> = source.clone();
 
-            source.continue_pid(self.parent_pid, None).unwrap();
+            source.continue_pid(self.parent_pid, None)?;
 
             let analysis = HashMap::new();
             let mut config = Config::with_manifest("Cargo.toml".into());
@@ -809,6 +810,7 @@ mod tests {
                     println!("Step {}", i);
                     test_state = test_state.step(&mut linux_data, &config)?;
                     if test_state.is_finished() {
+                        source.assert_replay_complete();
                         return Ok(SimulationResult {
                             source,
                             tracemap: self.tracemap,

@@ -33,6 +33,8 @@ pub enum ThreadStep {
     Exec(ExecImage, u64),
     /// Thread has forked a child process
     Fork(Pid),
+    Vfork(Pid),
+    PtraceExit,
 }
 
 /// Describes one thread's complete execution sequence.
@@ -186,6 +188,7 @@ struct ProcessState {
     instruction_pointer: u64,
     exec_image: Option<ExecImage>,
     offset: u64,
+    group: Pid,
     memory: Rc<RefCell<HashMap<u64, c_long>>>,
     /// Steps that have fired but not yet drained by next_events
     pending_wait: Option<WaitStatus>,
@@ -201,6 +204,7 @@ impl ProcessState {
         memory: Rc<RefCell<HashMap<u64, c_long>>>,
     ) -> Self {
         Self {
+            group: scenario.pid,
             scenario,
             state,
             parent,
@@ -228,12 +232,17 @@ struct MockInner {
     processes: HashMap<Pid, ProcessState>,
     /// Ordered so tests can assert on what the tracer did
     action_log: Vec<TraceAction>,
+    // Recorded waits already include the stops following a single step.
+    replay: Option<VecDeque<WaitBatch>>,
     children: HashMap<Pid, (Pid, Spawn)>,
 }
+
+type WaitBatch = Vec<(Pid, ThreadStep)>;
 
 #[derive(Debug, Copy, Clone)]
 enum Spawn {
     Fork,
+    Vfork,
     Thread,
 }
 
@@ -241,6 +250,7 @@ impl ThreadStep {
     fn spawn(&self) -> Option<(Pid, Spawn)> {
         match *self {
             Self::Fork(child) => Some((child, Spawn::Fork)),
+            Self::Vfork(child) => Some((child, Spawn::Vfork)),
             Self::Clone(child) => Some((child, Spawn::Thread)),
             _ => None,
         }
@@ -256,16 +266,46 @@ impl MockInner {
         };
         let parent = &self.processes[&parent];
         let offset = parent.offset;
+        let group = parent.group;
+        let ppid = parent.parent;
         let memory = match spawn {
             Spawn::Fork => Rc::new(RefCell::new(parent.memory.borrow().clone())),
-            Spawn::Thread => parent.memory.clone(),
+            Spawn::Vfork | Spawn::Thread => parent.memory.clone(),
         };
-        let child = self
-            .processes
-            .get_mut(&pid)
-            .expect("missing child scenario");
-        child.memory = memory;
+        // Scripts supply their own steps and may deliberately omit PPID metadata.
+        // A replay only knows the child's identity from its spawn event.
+        let child = if self.replay.is_some() {
+            self.processes.entry(pid).or_insert_with(|| {
+                ProcessState::new(
+                    ThreadScenario::new(pid, []),
+                    PidState::Running,
+                    Some(group),
+                    memory,
+                )
+            })
+        } else {
+            let child = self
+                .processes
+                .get_mut(&pid)
+                .expect("missing child scenario");
+            child.memory = memory;
+            child
+        };
         child.offset = offset;
+        if matches!(spawn, Spawn::Thread) {
+            child.group = group;
+            child.parent = ppid;
+        }
+    }
+
+    fn process_for_step(&mut self, pid: Pid, step: &ThreadStep) -> &mut ProcessState {
+        self.observe(pid);
+        if let Some((child, _)) = step.spawn() {
+            self.observe(child);
+        }
+        self.processes
+            .get_mut(&pid)
+            .unwrap_or_else(|| panic!("undeclared PID {pid}"))
     }
 
     fn advance(&mut self, pid: Pid) {
@@ -280,11 +320,7 @@ impl MockInner {
         if matches!(step, ThreadStep::None) {
             return;
         }
-        self.observe(pid);
-        if let Some((child, _)) = step.spawn() {
-            self.observe(child);
-        }
-        let proc = self.processes.get_mut(&pid).expect("missing scenario");
+        let proc = self.process_for_step(pid, &step);
         MockEventSource::apply_state(pid, step, proc);
     }
 }
@@ -353,6 +389,7 @@ impl MockEventSource {
                 processes,
                 action_log: Vec::new(),
                 children,
+                replay: None,
             }),
         }
     }
@@ -364,7 +401,62 @@ impl MockEventSource {
             .collect()
     }
 
+    pub fn from_batches(
+        root: Pid,
+        map: &TraceMap,
+        offset: u64,
+        batches: VecDeque<WaitBatch>,
+    ) -> Self {
+        let mut builder = Self::build().process(root.as_raw()).signal(Signal::SIGTRAP);
+        builder.image = Self::memory_for(map, offset);
+        // Linux can report a child's first stop before its parent's fork/clone event.
+        // Make the relationship visible to /proc queries from the first stop.
+        let mut children = HashMap::new();
+        for (pid, step) in batches.iter().flatten() {
+            if let Some((child, spawn)) = step.spawn() {
+                assert!(
+                    children.insert(child, (*pid, spawn)).is_none(),
+                    "duplicate child {child}"
+                );
+            }
+        }
+        let mut source = builder.finish();
+        let inner = source.inner.get_mut();
+        inner.processes.get_mut(&root).expect("missing root").offset = offset;
+        inner.children = children;
+        inner.replay = Some(batches);
+        source
+    }
+
+    pub fn assert_replay_complete(&self) {
+        if let Some(batches) = &self.inner.borrow().replay {
+            assert!(
+                batches.is_empty(),
+                "{} unconsumed wait batches",
+                batches.len()
+            );
+        }
+    }
+
+    fn replay_batch(inner: &mut MockInner, batch: WaitBatch, queue: &mut Vec<WaitStatus>) {
+        for (pid, step) in batch {
+            let proc = inner.process_for_step(pid, &step);
+            assert_eq!(
+                proc.state,
+                PidState::Running,
+                "wait for a non-running process {pid}"
+            );
+            Self::apply_state(pid, step, proc);
+            queue.push(
+                proc.pending_wait
+                    .take()
+                    .expect("recorded step must produce a wait"),
+            );
+        }
+    }
+
     fn apply_state(pid: Pid, step: ThreadStep, proc: &mut ProcessState) {
+        proc.pending_event_data = None;
         match step {
             ThreadStep::None => {}
             ThreadStep::Breakpoint(addr) => {
@@ -399,6 +491,7 @@ impl MockEventSource {
                     ExecImage::Project(map) => Self::memory_for(map, offset),
                     _ => HashMap::new(),
                 };
+                proc.group = pid;
                 proc.memory = Rc::new(RefCell::new(memory));
                 proc.exec_image = Some(image);
                 proc.offset = offset;
@@ -410,13 +503,22 @@ impl MockEventSource {
                     nix::libc::PTRACE_EVENT_EXEC as i32,
                 ));
             }
-            ThreadStep::Fork(new_pid) => {
+            ThreadStep::Fork(new_pid) | ThreadStep::Vfork(new_pid) => {
+                let event = if matches!(step, ThreadStep::Vfork(_)) {
+                    libc::PTRACE_EVENT_VFORK
+                } else {
+                    libc::PTRACE_EVENT_FORK
+                };
                 proc.state = PidState::Stopped;
                 proc.pending_event_data = Some(new_pid.as_raw().into());
+                proc.pending_wait = Some(WaitStatus::PtraceEvent(pid, Signal::SIGTRAP, event));
+            }
+            ThreadStep::PtraceExit => {
+                proc.state = PidState::Stopped;
                 proc.pending_wait = Some(WaitStatus::PtraceEvent(
                     pid,
                     Signal::SIGTRAP,
-                    nix::libc::PTRACE_EVENT_FORK,
+                    libc::PTRACE_EVENT_EXIT,
                 ));
             }
         }
@@ -489,8 +591,15 @@ impl EventSource for MockEventSource {
     }
 
     fn next_events(&self, wait_queue: &mut Vec<WaitStatus>) -> Result<Option<TestState>, RunError> {
-        println!("{}", self);
         let mut inner = self.inner.borrow_mut();
+        if let Some(replay) = &mut inner.replay {
+            let batch = replay
+                .pop_front()
+                .expect("replay exhausted before test completion");
+            Self::replay_batch(&mut inner, batch, wait_queue);
+            return Ok(Some(TestState::Stopped));
+        }
+
         let ready: Vec<_> = inner
             .processes
             .iter()
@@ -530,10 +639,14 @@ impl EventSource for MockEventSource {
         println!("Continue(pid={}) signal: {:?}", pid, signal);
         let mut inner = self.inner.borrow_mut();
         inner.action_log.push(TraceAction::ContinuePid(pid, signal));
+        let replay = inner.replay.is_some();
 
-        if let Some(proc) = inner.processes.get_mut(&pid) {
-            if proc.state == PidState::Stopped {
-                proc.state = PidState::Running;
+        if let Some(proc) = inner.processes.get_mut(&pid)
+            && proc.state == PidState::Stopped
+        {
+            proc.state = PidState::Running;
+            // Only the initial SIGTRAP precedes the recorded batches.
+            if !replay || !proc.scenario.steps.is_empty() {
                 inner.advance(pid);
             }
         }
@@ -545,12 +658,14 @@ impl EventSource for MockEventSource {
         println!("Stepping(pid={})", pid);
         let mut inner = self.inner.borrow_mut();
         inner.action_log.push(TraceAction::SingleStep(pid));
+        let replay = inner.replay.is_some();
         if let Some(proc) = inner.processes.get_mut(&pid) {
             if proc.state == PidState::Stopped {
                 proc.state = PidState::Running;
-                // A single_step immediately queues a Step event on the next advance
-                proc.scenario.steps.push_front(ThreadStep::Step);
-                inner.advance(pid);
+                if !replay {
+                    proc.scenario.steps.push_front(ThreadStep::Step);
+                    inner.advance(pid);
+                }
             } else {
                 panic!("Cannot step a process that isn't stopped");
             }
@@ -620,12 +735,12 @@ impl EventSource for MockEventSource {
 
     fn get_tids(&self, pid: Pid) -> Box<dyn Iterator<Item = Pid> + '_> {
         println!("Get TIDs(pid={})", pid);
-        // Return all live pids that are children of this pid, plus pid itself
+        // Fork children are separate processes. Only threads appear under /proc/PID/task.
         let inner = self.inner.borrow();
         let tasks: Vec<Pid> = inner
             .processes
             .values()
-            .filter(|p| p.scenario.pid == pid || p.parent == Some(pid))
+            .filter(|p| p.group == pid)
             .filter(|p| p.state != PidState::Dead)
             .map(|p| p.scenario.pid)
             .collect();
@@ -689,6 +804,7 @@ mod tests {
             source.write_address(parent, 4104, 42).expect("patch image");
             source.continue_pid(parent, None).expect("spawn child");
             source.next_events(&mut Vec::new()).expect("wait for child");
+            assert_eq!(source.get_tids(parent).any(|tid| tid == child), shared);
             assert_eq!(source.read_address(child, 4104), Ok(42));
             assert_eq!(source.get_offset(child, &config), 4096);
             source.write_address(child, 4104, 7).expect("patch child");
