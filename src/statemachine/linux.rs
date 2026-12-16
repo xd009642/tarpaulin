@@ -283,13 +283,12 @@ impl<'a> StateData for LinuxData<'a> {
                     if let Some(proc) = self.get_traced_process_mut(*child) {
                         parent = proc.parent;
                     }
-                    if &parent == child {
-                        if let Some(removed) = self.processes.remove(&parent) {
-                            if parent != self.parent {
-                                let traces = removed.traces.unwrap();
-                                self.traces.merge(&traces);
-                            }
-                        }
+                    // Exec keeps the root PID but gives it a separate trace map.
+                    if &parent == child
+                        && let Some(process) = self.processes.remove(&parent)
+                        && let Some(traces) = process.traces
+                    {
+                        self.traces.merge(&traces);
                     }
                     trace!("Exited {:?} parent {:?}", child, self.parent);
                     if child == &self.parent {
