@@ -34,11 +34,11 @@ pub struct LinuxData<'a> {
     config: &'a Config,
     /// Optional event log to update as the test progresses
     event_log: &'a Option<EventLog>,
-    /// Instrumentation points in code with associated coverage data
-    traces: &'a mut TraceMap,
-    /// Merging these into the live root map would credit later root hits to
-    /// unrelated lines at the same link address in a replaced image.
-    replaced_images: TraceMap,
+    /// The initial executable's live map, also the caller's output buffer.
+    root_traces: &'a mut TraceMap,
+    /// Coverage from exited and replaced images. Keep it separate until tracing
+    /// ends because a root hit increments every line at the same link address.
+    traces: TraceMap,
     /// Source analysis, needed in case we need to follow any executables
     analysis: &'a HashMap<PathBuf, LineAnalysis>,
     /// Processes we're tracing
@@ -197,7 +197,7 @@ impl<'a> StateData for LinuxData<'a> {
                 };
                 let traces = match self.get_active_trace_map(self.current) {
                     Some(tm) => tm,
-                    None => self.traces,
+                    None => self.root_traces,
                 };
                 let event =
                     TraceEvent::new_from_wait(status, offset, traces, self.event_source.as_ref());
@@ -405,8 +405,8 @@ impl<'a> LinuxData<'a> {
             processes: HashMap::new(),
             current: Pid::from_raw(0),
             parent: Pid::from_raw(0),
-            traces,
-            replaced_images: TraceMap::new(),
+            root_traces: traces,
+            traces: TraceMap::new(),
             analysis,
             config,
             event_log,
@@ -417,7 +417,7 @@ impl<'a> LinuxData<'a> {
     }
 
     fn finish(&mut self, exit_code: i32) -> TestState {
-        self.traces.merge(&self.replaced_images);
+        self.root_traces.merge(&self.traces);
         TestState::End(exit_code)
     }
 
@@ -448,7 +448,7 @@ impl<'a> LinuxData<'a> {
     fn get_active_trace_map(&self, pid: Pid) -> Option<&TraceMap> {
         let parent = self.get_parent(pid)?;
         let process = self.processes.get(&parent)?;
-        Some(process.traces.as_ref().unwrap_or(self.traces))
+        Some(process.traces.as_ref().unwrap_or(self.root_traces))
     }
 
     fn init_process(
@@ -458,7 +458,7 @@ impl<'a> LinuxData<'a> {
     ) -> Result<TracedProcess, RunError> {
         let traces = match trace_map.as_ref() {
             Some(s) => s,
-            None => self.traces,
+            None => self.root_traces,
         };
         let mut breakpoints = HashMap::new();
         self.event_source.trace_children(pid)?;
@@ -537,7 +537,7 @@ impl<'a> LinuxData<'a> {
                     if let Some(previous) = self.processes.insert(pid, process)
                         && let Some(traces) = previous.traces
                     {
-                        self.replaced_images.merge(&traces);
+                        self.traces.merge(&traces);
                     }
                 }
                 Err(e) => error!("Failed to init process (attempting continue): {e}"),
@@ -693,7 +693,7 @@ impl<'a> LinuxData<'a> {
         process
             .traces
             .as_mut()
-            .unwrap_or(self.traces)
+            .unwrap_or(self.root_traces)
             .increment_hit(addr);
         Ok((TestState::wait_state(), TracerAction::Step(current.into())))
     }
