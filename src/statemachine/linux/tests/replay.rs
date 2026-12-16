@@ -257,7 +257,6 @@ mod captures {
 
     /// The child prints line 9 before its second exec. The parent waits on line 14.
     #[test]
-    #[ignore = "a second exec replaces the first image without merging its coverage"]
     fn child_coverage_survives_another_exec() {
         let result = chain();
         assert_eq!(hits(&result, 14), 1);
@@ -273,5 +272,65 @@ mod captures {
             result.source.breakpoint_set_count(0x55555559aff0) >= 2,
             "visit entry never rearmed"
         );
+    }
+}
+
+/// The parent alone hits address 8, which also occurs in both child images.
+/// The child's final exit can arrive before or after the parent's hit.
+#[test]
+fn retired_child_breakpoints_do_not_receive_parent_hits() {
+    use serde_json::json;
+
+    let metadata = r#"{
+        "root":10, "initial":"parent",
+        "execs":{"11":["first","second"]},
+        "images":{
+            "parent":{"lines":{"parent.rs":{"1":[8]}}},
+            "first":{"lines":{"first.rs":{"2":[8],"3":[16]}}},
+            "second":{"lines":{"second.rs":{"4":[8],"5":[24]}}}
+        }
+    }"#;
+    for child_exits_first in [false, true] {
+        let mut waits = vec![
+            json!({"description":"Ptrace fork","pid":10,"child":11}),
+            json!({"description":"Non-trace stop","pid":11,"signal":"SIGSTOP"}),
+            json!({"description":"Ptrace exec","pid":11}),
+            json!({"description":"Stopped","pid":11,"addr":16}),
+            json!({"description":"Stopped","pid":11,"addr":20}),
+            json!({"description":"Ptrace exec","pid":11}),
+            json!({"description":"Stopped","pid":11,"addr":24}),
+            json!({"description":"Stopped","pid":11,"addr":28}),
+        ];
+        let before_parent_hit = waits.len();
+        waits.extend([
+            json!({"description":"Stopped","pid":10,"addr":8}),
+            json!({"description":"Stopped","pid":10,"addr":12}),
+            json!({"description":"Exited","pid":10,"return_val":0}),
+        ]);
+        let exit_index = if child_exits_first {
+            before_parent_hit
+        } else {
+            waits.len()
+        };
+        waits.insert(
+            exit_index,
+            json!({"description":"Exited","pid":11,"return_val":0}),
+        );
+        let events: Vec<_> = waits
+            .into_iter()
+            .flat_map(|wait| [json!({"Trace":wait}), json!({"Marker":null})])
+            .collect();
+        let dump = json!({"events":events}).to_string();
+        let result = load(&dump, metadata).run();
+        let lines: HashMap<_, _> = result
+            .tracemap
+            .all_traces()
+            .map(|trace| (trace.line, trace.stats.clone()))
+            .collect();
+        assert_eq!(lines.get(&1), Some(&CoverageStat::Line(1)));
+        assert_eq!(lines.get(&2), Some(&CoverageStat::Line(0)));
+        assert_eq!(lines.get(&3), Some(&CoverageStat::Line(1)));
+        assert_eq!(lines.get(&4), Some(&CoverageStat::Line(0)));
+        assert_eq!(lines.get(&5), Some(&CoverageStat::Line(1)));
     }
 }
