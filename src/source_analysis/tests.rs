@@ -581,6 +581,7 @@ fn match_arm_header_ignored_before_split_guard() {
     assert!(!lines.is_force_covered(3));
     // L4 `if x > 0 => {` — guard row, coverable via its region.
     assert!(!lines.should_ignore(4));
+    assert_eq!(analysis.lines.normalise(ctx.file, 4).1, 4);
 }
 
 // Rule under test: the `loop` keyword line must be ignored in force-covered
@@ -1767,6 +1768,37 @@ fn filter_closure_contents() {
     analysis.process_items(&parser.items, &ctx);
     let lines = analysis.get_line_analysis(ctx.file.to_path_buf());
     assert!(!lines.ignore.contains(&Lines::Line(3)));
+}
+
+/// Source analysis should keep the same branch that rustc builds with or
+/// without `--cfg=tarpaulin`. The explicit coverage exclusion is independent.
+#[test]
+fn avoid_cfg_tarpaulin_selects_the_complementary_branch() {
+    let source = "#[cfg(tarpaulin)]
+        mod enabled {
+            fn f() { work(); }
+        }
+        #[cfg(not(tarpaulin))]
+        mod disabled {
+            fn g() { work(); }
+        }
+        #[cfg(tarpaulin)]
+        fn enabled_fn() { work(); }
+        #[cfg(not(tarpaulin))]
+        fn disabled_fn() { work(); }
+        #[cfg(not(tarpaulin_include))]
+        fn excluded() { work(); }";
+
+    for avoid in [false, true] {
+        let mut config = Config::default();
+        config.avoid_cfg_tarpaulin = avoid;
+        let lines = analyse_source_with_config(source, &config);
+        assert_eq!(lines.should_ignore(3), avoid);
+        assert_eq!(lines.should_ignore(7), !avoid);
+        assert_eq!(lines.should_ignore(10), avoid);
+        assert_eq!(lines.should_ignore(12), !avoid);
+        assert!(lines.should_ignore(14));
+    }
 }
 
 #[test]
@@ -3004,6 +3036,42 @@ fn cfg_feature_modules_keep_unknown_predicates_unless_definitely_false() {
     let config = feature_config(None, true, false);
     let ignored_modules = ignored_modules_for_feature_cfg(&config);
     assert!(ignored_modules.contains(&root.join("src/all_with_unknown_target.rs")));
+}
+
+/// Impl names must keep distinct Rust tokens separate, even when removing
+/// source whitespace would turn a trait object into an existing type name.
+#[test]
+fn impl_names_preserve_type_separators() {
+    let lines = analyse_source(
+        "trait Foo { fn f(&self); }
+        impl<'a> Foo for &'a str { fn f(&self) {} }
+        trait Bar { fn h(&self); }
+        impl<T> Bar for &mut T { fn h(&self) {} }
+        trait T {}
+        struct dynT;
+        impl dyn T { fn g(&self) {} }
+        impl dynT { fn g(&self) {} }
+        impl dyn crate::T
+            + Send { fn other(&self) {} }
+        struct Wrapper<T: ?Sized>(T);
+        impl<'a> Wrapper < [&'a /* borrowed */ mut str] > { fn nested(&self) {} }",
+    );
+    let names = lines
+        .functions
+        .keys()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    assert_eq!(
+        names,
+        HashSet::from([
+            "<impl Foo for &'a str>::f",
+            "<impl Bar for &mut T>::h",
+            "dyn T::g",
+            "dynT::g",
+            "dyn crate::T + Send::other",
+            "Wrapper<[&'a mut str]>::nested",
+        ])
+    );
 }
 
 #[test]

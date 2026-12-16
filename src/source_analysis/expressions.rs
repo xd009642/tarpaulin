@@ -137,15 +137,20 @@ impl SourceAnalysis {
         for (arm_idx, arm) in mat.arms.iter().enumerate() {
             if self.check_attr_list(&arm.attrs, ctx) {
                 let reachable = self.process_expr(&arm.body, ctx);
+                self.maybe_ignore_inert_match_arm(arm, arm_idx, &mat.arms, ctx);
                 if reachable.is_reachable() {
                     let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                     let span = arm.pat.span();
-                    for line in span.start().line..span.end().line {
-                        analysis.logical_lines.insert(line + 1, span.start().line);
+                    let start = span.start().line;
+                    // The pattern span includes the guard, which can have its
+                    // own coverage even when the pattern is ignored.
+                    if !analysis.should_ignore(start) {
+                        for line in start + 1..=span.end().line {
+                            analysis.logical_lines.insert(line, start);
+                        }
                     }
                     result = result.map(|x| x + reachable).or(Some(reachable));
                 }
-                self.maybe_ignore_inert_match_arm(arm, arm_idx, &mat.arms, ctx);
             } else {
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                 analysis.ignore_tokens(arm);

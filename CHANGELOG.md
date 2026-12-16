@@ -5,6 +5,19 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Read `avoid-cfg-tarpaulin`, `fail-immediately` and `profraw-folder` from `tarpaulin.toml`
+- Calculate each Cobertura package's line rate from its own classes, excluding subpackages
+- Re-arm ptrace breakpoints after single-stepping so `--count` records repeated hits
+- Keep repeated `-L`, `-l`, `--check-cfg` and `-Ctarget-feature` arguments in order for rustc and rustdoc
+- Apply the host target's Cargo `rustflags` when building without `--target`
+- Preserve spaces in individual `rustflags` and `rustdocflags` arguments from Cargo config arrays
+- Preserve spaces in impl self types such as `&'a str`, `&mut T` and `dyn Trait` in function reports
+- Respect `--avoid-cfg-tarpaulin` when analysing `cfg(tarpaulin)` and `cfg(not(tarpaulin))`
+- Keep match guard coverage on the guard line when the pattern is ignored
+- Keep all ptrace breakpoint addresses when folding a multi-line statement into one logical line
+- Keep LLVM coverage from failing test binaries with `--no-fail-fast`
+- Include untraced source files in reports when a config section fails `fail-under`
+- Preserve neighbouring ptrace breakpoints when multiple lines share an instruction address
 - Resolve DWARF 5 source paths for ptrace coverage
 - Treat `unreachable_unchecked()` like `unreachable!()` in coverage analysis
 - Honor `--include-tests` for `#[rstest]` and `#[wasm_bindgen_test]` functions

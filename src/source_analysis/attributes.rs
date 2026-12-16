@@ -222,15 +222,18 @@ pub(crate) fn check_cfg_attr(attr: &Meta, ctx: &Context<'_>) -> bool {
             });
         }
     } else if id.is_ident("cfg") {
+        // Function attributes reach this check without going through eval_cfg_attr.
         if let Meta::List(ml) = attr {
             let _ = ml.parse_nested_meta(|nested| {
                 if nested.path.is_ident("not") {
                     nested.parse_nested_meta(|meta| {
                         ignore_span |= meta.path.is_ident("tarpaulin_include")
-                            || meta.path.is_ident("tarpaulin");
+                            || (meta.path.is_ident("tarpaulin") && !ctx.config.avoid_cfg_tarpaulin);
                         Ok(())
                     })
                 } else {
+                    ignore_span |=
+                        nested.path.is_ident("tarpaulin") && ctx.config.avoid_cfg_tarpaulin;
                     Ok(())
                 }
             });

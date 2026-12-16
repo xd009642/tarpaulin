@@ -1,4 +1,6 @@
 use crate::source_analysis::prelude::*;
+use proc_macro2::{Delimiter, TokenTree};
+use std::fmt::Write;
 
 impl SourceAnalysis {
     pub(crate) fn process_items(&mut self, items: &[Item], ctx: &Context) -> SubResult {
@@ -218,11 +220,8 @@ impl SourceAnalysis {
     }
 
     fn visit_impl(&mut self, impl_blk: &ItemImpl, ctx: &Context) {
-        let self_ty_name = impl_blk
-            .self_ty
-            .to_token_stream()
-            .to_string()
-            .replace(' ', "");
+        let mut self_ty_name = String::new();
+        write_impl_type(&mut self_ty_name, impl_blk.self_ty.to_token_stream());
         let _guard = match &impl_blk.trait_ {
             Some((path, _)) => {
                 let trait_name = path
@@ -266,6 +265,34 @@ impl SourceAnalysis {
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             analysis.ignore_tokens(impl_blk);
         }
+    }
+}
+
+// Keep paths and generics compact without merging adjacent words such as
+// `dyn T` and `dynT`, which would overwrite each other in the function map.
+fn write_impl_type(name: &mut String, tokens: TokenStream) {
+    let mut previous_word = false;
+    for token in tokens {
+        let word = matches!(token, TokenTree::Ident(_) | TokenTree::Literal(_));
+        if previous_word && word {
+            name.push(' ');
+        }
+        match token {
+            TokenTree::Group(group) => {
+                let (open, close) = match group.delimiter() {
+                    Delimiter::Parenthesis => ("(", ")"),
+                    Delimiter::Bracket => ("[", "]"),
+                    Delimiter::Brace => ("{", "}"),
+                    Delimiter::None => ("", ""),
+                };
+                name.push_str(open);
+                write_impl_type(name, group.stream());
+                name.push_str(close);
+            }
+            TokenTree::Punct(p) if p.as_char() == '+' => name.push_str(" + "),
+            _ => write!(name, "{token}").expect("writing to a String cannot fail"),
+        }
+        previous_word = word;
     }
 }
 

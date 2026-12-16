@@ -70,6 +70,26 @@ fn error_if_test_fails() {
     }
 }
 
+/// A failing test must not discard the passing test's coverage from the same binary.
+#[test]
+fn llvm_no_fail_fast_keeps_coverage_from_failing_binary() {
+    let project = get_test_path("failing_test");
+    let profiles = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).expect("create profile directory");
+    let mut config = Config::default();
+    config.set_manifest(project.join("Cargo.toml"));
+    config.set_engine(TraceEngine::Llvm);
+    config.set_clean(false);
+    config.set_profraw_folder(profiles.path().to_owned());
+    config.no_fail_fast = true;
+
+    let (traces, status) = launch_tarpaulin(&config, &None).expect("collect LLVM coverage");
+    assert_ne!(status, 0, "the failing test must still fail the run");
+    assert!(
+        traces.covered_in_path(&project.join("src/lib.rs")) > 0,
+        "only the passing test calls increment"
+    );
+}
+
 /// A successful test that exceeds the configured LLVM timeout must fail coverage collection.
 #[test]
 fn llvm_test_timeout() {

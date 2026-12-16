@@ -236,6 +236,25 @@ where
     Ok(())
 }
 
+fn logical_line_addresses(
+    lines: impl IntoIterator<Item = (SourceLocation, Vec<TracerData>)>,
+    analysis: &HashMap<PathBuf, LineAnalysis>,
+) -> HashMap<SourceLocation, HashSet<u64>> {
+    let mut addresses = HashMap::new();
+    for (location, traces) in lines {
+        let line = location.line as usize;
+        if analysis.should_ignore(&location.path, &line) {
+            continue;
+        }
+        let logical = SourceLocation::from(analysis.normalise(&location.path, line));
+        addresses
+            .entry(logical)
+            .or_insert_with(HashSet::new)
+            .extend(traces.into_iter().filter_map(|trace| trace.address));
+    }
+    addresses
+}
+
 fn get_line_addresses<'data>(
     endian: RunTimeEndian,
     obj: &'data impl object::read::Object<'data>,
@@ -306,52 +325,36 @@ fn get_line_addresses<'data>(
             {
                 debug!("Potential issue reading test addresses {}", e);
             } else {
-                // Deduplicate addresses
-                for v in temp_map.values_mut() {
-                    v.dedup_by_key(|x| x.address);
-                }
-                let temp_map = temp_map
+                let lines = temp_map
                     .into_iter()
                     .filter(|(k, _)| {
                         config.include_tests() || !k.path.starts_with(project.join("tests"))
                     })
                     .filter(|(k, _)| !(config.exclude_path(&k.path)))
-                    .filter(|(k, _)| config.include_path(&k.path))
-                    .filter(|(k, _)| !analysis.should_ignore(k.path.as_ref(), &(k.line as usize)))
-                    .map(|(k, v)| {
-                        let ret = analysis.normalise(k.path.as_ref(), k.line as usize);
-                        let k_n = SourceLocation::from(ret);
-                        (k_n, v)
-                    })
-                    .collect::<HashMap<SourceLocation, Vec<TracerData>>>();
+                    .filter(|(k, _)| config.include_path(&k.path));
 
                 let mut tracemap = TraceMap::new();
-                for (k, val) in temp_map.iter().filter(|(k, _)| k.line != 0) {
-                    let rpath = config.strip_base_dir(&k.path);
-                    let mut address = HashSet::new();
-                    let mut fn_name = None;
-                    for v in val.iter() {
-                        if let Some(a) = v.address {
-                            address.insert(a);
-                            trace!(
-                                "Adding trace at address 0x{:x} in {}:{}",
-                                a,
-                                rpath.display(),
-                                k.line
-                            );
-                        }
-                        if fn_name.is_none() && v.fn_name.is_some() {
-                            fn_name = v.fn_name.clone();
-                        }
+                for (location, addresses) in logical_line_addresses(lines, analysis) {
+                    if location.line == 0 {
+                        continue;
                     }
-                    if address.is_empty() {
+                    let rpath = config.strip_base_dir(&location.path);
+                    for address in &addresses {
+                        trace!(
+                            "Adding trace at address 0x{:x} in {}:{}",
+                            address,
+                            rpath.display(),
+                            location.line
+                        );
+                    }
+                    if addresses.is_empty() {
                         trace!(
                             "Adding trace with no address at {}:{}",
                             rpath.display(),
-                            k.line
+                            location.line
                         );
                     }
-                    tracemap.add_trace(&k.path, Trace::new(k.line, address, 1));
+                    tracemap.add_trace(&location.path, Trace::new(location.line, addresses, 1));
                 }
                 result.merge(&tracemap);
             }
@@ -443,6 +446,36 @@ pub fn generate_tracemap(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each physical line can contribute breakpoints to the same statement.
+    /// Ignore directives still apply to the original source lines.
+    #[test]
+    fn folded_lines_keep_all_distinct_addresses() {
+        let path = PathBuf::from("src/lib.rs");
+        let mut file = LineAnalysis::default();
+        file.logical_lines.extend([(3, 2), (4, 2), (5, 2)]);
+        file.ignore.insert(Lines::Line(3));
+        let analysis = HashMap::from([(path.clone(), file)]);
+        let location = |line| SourceLocation::from((path.clone(), line));
+        let statement = |address| TracerData {
+            address: Some(address),
+            trace_type: LineType::Statement,
+            length: 1,
+            fn_name: None,
+        };
+        let lines = [
+            (location(2), vec![statement(0x30)]),
+            (location(3), vec![statement(0x40)]),
+            (location(4), vec![statement(0x10), statement(0x20)]),
+            (location(5), vec![statement(0x20), statement(0x24)]),
+        ];
+        let expected = HashMap::from([(location(2), HashSet::from([0x10, 0x20, 0x24, 0x30]))]);
+        assert_eq!(logical_line_addresses(lines.clone(), &analysis), expected);
+        assert_eq!(
+            logical_line_addresses(lines.into_iter().rev(), &analysis),
+            expected
+        );
+    }
 
     /// Only addresses in the half-open `.text` range can be used as breakpoints.
     #[test]

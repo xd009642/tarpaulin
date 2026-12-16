@@ -4,7 +4,6 @@ use std::env;
 use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use tracing::{info, warn};
 
 pub(super) const ACTIVE_WRAPPER_ENV: &str = "__TARPAULIN_ACTIVE_WRAPPER";
@@ -40,18 +39,6 @@ fn resolve_value(path: &Path, name: &str, value: &cargo_config2::EnvConfigValue)
 
 // https://doc.rust-lang.org/cargo/reference/config.html
 
-fn host_target() -> Option<String> {
-    let output = Command::new("rustc").arg("-vV").output().ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let stdout = String::from_utf8(output.stdout).ok()?;
-    stdout
-        .lines()
-        .find_map(|line| line.strip_prefix("host: "))
-        .map(str::to_string)
-}
-
 fn target_env_key(target: &str, suffix: &str) -> String {
     let mut target = target.replace(['-', '.'], "_");
     target.make_ascii_uppercase();
@@ -86,23 +73,36 @@ pub fn get_cargo_config(config: &Config) -> CargoConfigFields {
             result.env_vars.insert(key.to_string(), value);
         }
     }
-    if let Some(target) = config.target.as_deref() {
+    let targets = cargo_config
+        .build_target_for_config(config.target.as_deref())
+        .unwrap_or_else(|e| {
+            warn!("Unable to resolve Cargo build target: {}", e);
+            Vec::new()
+        });
+    // A single CARGO_ENCODED_RUSTFLAGS cannot express different flags for multiple targets.
+    if let [target] = targets.as_slice() {
         if env::var_os("RUSTFLAGS").is_some() || env::var_os("CARGO_ENCODED_RUSTFLAGS").is_some() {
-            if let Some(rust_flags) = target_rustflags_env(target) {
+            if let Some(rust_flags) = target_rustflags_env(target.triple()) {
                 result.target_rust_flags = rust_flags;
             }
         } else {
             match cargo_config.rustflags(target) {
-                Ok(Some(rust_flags)) => {
+                // The resolver falls back to build.rustflags. Appending those again would
+                // pass repeatable options such as -Clink-arg to the linker twice.
+                Ok(Some(rust_flags)) if rust_flags.flags != result.rust_flags => {
                     result.target_rust_flags = rust_flags.flags;
                 }
-                Ok(None) => {}
+                Ok(_) => {}
                 Err(e) => warn!("Unable to read target rustflags from cargo config: {}", e),
             }
         }
     }
-    if let Some(target) = config.target.clone().or_else(host_target) {
-        match cargo_config.runner(target.as_str()) {
+    if let Some(target) = config
+        .target
+        .as_deref()
+        .or_else(|| cargo_config.host_triple().ok())
+    {
+        match cargo_config.runner(target) {
             Ok(Some(runner)) => {
                 info!("Will execute tests with {}", runner.path.display());
                 result.target_runner = Some(CargoTargetRunner {
@@ -348,8 +348,11 @@ mod tests {
             .lock()
             .expect("env test lock should not be poisoned");
         let root = temp_manifest_root("tarpaulin_host_target_runner");
-        let host = host_target().expect("rustc should report a host target");
-        let runner_key = target_runner_env_key(&host);
+        let cargo = cargo_config2::Config::load().expect("load Cargo config");
+        let host = cargo
+            .host_triple()
+            .expect("Cargo should report a host target");
+        let runner_key = target_runner_env_key(host);
         let previous_runner = env::var_os(&runner_key);
         unsafe {
             env::set_var(&runner_key, "runner-for-host-target");
