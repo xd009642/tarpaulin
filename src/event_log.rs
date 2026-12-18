@@ -3,7 +3,7 @@ use crate::breakpoint::BREAKPOINT_PC_OFFSET;
 use crate::cargo::TestBinary;
 use crate::config::Config;
 #[cfg(ptrace_supported)]
-use crate::ptrace_control::*;
+use crate::process_handling::event_source::EventSource;
 #[cfg(ptrace_supported)]
 use crate::statemachine::ProcessInfo;
 #[cfg(ptrace_supported)]
@@ -102,7 +102,12 @@ impl TraceEvent {
     }
 
     #[cfg(ptrace_supported)]
-    pub(crate) fn new_from_wait(wait: &WaitStatus, offset: u64, traces: &TraceMap) -> Self {
+    pub(crate) fn new_from_wait(
+        wait: &WaitStatus,
+        offset: u64,
+        traces: &TraceMap,
+        source: &dyn EventSource,
+    ) -> Self {
         let pid = wait.pid().map(|p| p.as_raw().into());
         let mut event = TraceEvent {
             pid,
@@ -121,7 +126,8 @@ impl TraceEvent {
                 event.signal = Some(sig.to_string());
                 if *sig == Signal::SIGTRAP {
                     event.description = "Stopped".to_string();
-                    event.addr = current_instruction_pointer(*c)
+                    event.addr = source
+                        .current_instruction_pointer(*c)
                         .ok()
                         .map(|x| (x as u64).saturating_sub(BREAKPOINT_PC_OFFSET));
                     if let Some(addr) = event.addr {
@@ -137,19 +143,19 @@ impl TraceEvent {
                     PTRACE_EVENT_CLONE => {
                         event.description = "Ptrace Clone".to_string();
                         if *sig == Signal::SIGTRAP {
-                            event.child = get_event_data(*pid).ok().map(|x| x as i64);
+                            event.child = source.get_event_data(*pid).ok().map(|x| x as i64);
                         }
                     }
                     PTRACE_EVENT_FORK => {
                         event.description = "Ptrace fork".to_string();
                         if *sig == Signal::SIGTRAP {
-                            event.child = get_event_data(*pid).ok().map(|x| x as i64);
+                            event.child = source.get_event_data(*pid).ok().map(|x| x as i64);
                         }
                     }
                     PTRACE_EVENT_VFORK => {
                         event.description = "Ptrace vfork".to_string();
                         if *sig == Signal::SIGTRAP {
-                            event.child = get_event_data(*pid).ok().map(|x| x as i64);
+                            event.child = source.get_event_data(*pid).ok().map(|x| x as i64);
                         }
                     }
                     PTRACE_EVENT_EXEC => {

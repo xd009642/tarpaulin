@@ -1,6 +1,7 @@
 use crate::cargo::rust_flags;
 use crate::config::Config;
 use crate::statemachine::*;
+use crate::{LineAnalysis, TraceMap, generate_tracemap};
 use crate::{errors::RunError, process_handling::ptrace_control::*};
 use libc::c_long;
 use nix::{
@@ -11,9 +12,24 @@ use nix::{
     unistd::Pid,
 };
 use procfs::process::{MMapPath, Process};
-use tracing::info;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use tracing::{info, trace};
+
+#[derive(Debug)]
+pub enum ExecImage {
+    Unavailable,
+    External,
+    Project(TraceMap),
+}
 
 pub trait EventSource {
+    fn exec_image(
+        &self,
+        pid: Pid,
+        analysis: &HashMap<PathBuf, LineAnalysis>,
+        config: &Config,
+    ) -> ExecImage;
     fn request_trace(&self) -> nix::Result<()>;
     fn get_offset(&self, pid: Pid, config: &Config) -> u64;
     fn trace_children(&self, pid: Pid) -> nix::Result<()>;
@@ -39,6 +55,29 @@ pub trait EventSource {
 pub struct PtraceEventSource;
 
 impl EventSource for PtraceEventSource {
+    fn exec_image(
+        &self,
+        pid: Pid,
+        analysis: &HashMap<PathBuf, LineAnalysis>,
+        config: &Config,
+    ) -> ExecImage {
+        let Ok(process) = Process::new(pid.as_raw()) else {
+            trace!("Failed to get process info from PID");
+            return ExecImage::Unavailable;
+        };
+        let exe = match process.exe() {
+            Ok(path) if path.starts_with(config.target_dir()) => path,
+            _ => return ExecImage::External,
+        };
+        match generate_tracemap(&exe, analysis, config) {
+            Ok(map) => ExecImage::Project(map),
+            Err(e) => {
+                trace!("Failed to create trace map for executable: {e}");
+                ExecImage::Unavailable
+            }
+        }
+    }
+
     fn request_trace(&self) -> nix::Result<()> {
         request_trace()
     }
