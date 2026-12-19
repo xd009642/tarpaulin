@@ -21,7 +21,7 @@ fn write_lcov(mut file: impl Write, coverage_data: &TraceMap) -> Result<(), RunE
             continue;
         }
         writeln!(file, "TN:")?;
-        writeln!(file, "SF:{}", path.to_str().unwrap())?;
+        writeln!(file, "SF:{}", path.display())?;
 
         let mut fns: Vec<String> = vec![];
         let mut fnda: Vec<String> = vec![];
@@ -106,6 +106,26 @@ mod tests {
     use std::collections::HashMap;
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
+
+    /// Keep the source record readable when the path contains invalid UTF-8.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_source_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut map = TraceMap::new();
+        let path = Path::new(OsStr::from_bytes(b"src/\xff.rs"));
+        map.add_trace(path, Trace::new_stub(1));
+        let mut data = Vec::new();
+        write_lcov(&mut data, &map).expect("write LCOV report");
+        let records = Reader::new(data.as_slice())
+            .collect::<Result<Vec<_>, _>>()
+            .expect("parse LCOV report");
+        assert!(records.contains(&Record::SourceFile {
+            path: "src/�.rs".into()
+        }));
+    }
 
     /// Functions without traces must not hide later functions. A zero-hit
     /// trace still counts, including on the last line of a function.

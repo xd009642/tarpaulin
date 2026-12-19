@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Handle non-UTF-8 source paths in LCOV reports
 - Handle non-UTF-8 source paths in Cobertura reports
 - List Cobertura packages in a stable order
 - Report zero coverage in Cobertura when no lines are coverable
