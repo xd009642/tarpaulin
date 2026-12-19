@@ -130,10 +130,7 @@ fn print_missing_lines(config: &Config, result: &TraceMap) {
             }
         }
         uncovered_lines.sort_unstable();
-        let (groups, last_group) = uncovered_lines
-            .into_iter()
-            .fold((vec![], vec![]), accumulate_lines);
-        let (groups, _) = accumulate_lines((groups, last_group), u64::MAX);
+        let groups = group_lines(&uncovered_lines);
         if !groups.is_empty() {
             writeln!(w, "|| {}: {}", path.display(), groups.join(", ")).unwrap();
         }
@@ -247,30 +244,14 @@ fn print_overall_summary(
     }
 }
 
-fn accumulate_lines(
-    (mut acc, mut group): (Vec<String>, Vec<u64>),
-    next: u64,
-) -> (Vec<String>, Vec<u64>) {
-    if let Some(last) = group.last().cloned() {
-        if next == last + 1 {
-            group.push(next);
-            (acc, group)
-        } else {
-            match (group.first(), group.last()) {
-                (Some(first), Some(last)) if first == last => {
-                    acc.push(format!("{first}"));
-                }
-                (Some(first), Some(last)) => {
-                    acc.push(format!("{first}-{last}"));
-                }
-                (Some(_), None) | (None, _) => (),
-            };
-            (acc, vec![next])
-        }
-    } else {
-        group.push(next);
-        (acc, group)
-    }
+fn group_lines(lines: &[u64]) -> Vec<String> {
+    lines
+        .chunk_by(|a, b| a.checked_add(1) == Some(*b))
+        .map(|group| match group {
+            [line] => line.to_string(),
+            _ => format!("{}-{}", group[0], group[group.len() - 1]),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -282,6 +263,22 @@ mod tests {
         report::{print_files_summary, print_overall_summary},
         traces::{CoverageStat, Trace, TraceMap},
     };
+
+    /// A range ending at either of the two largest line numbers still needs printing.
+    #[test]
+    fn uncovered_line_ranges() {
+        use super::group_lines;
+
+        assert_eq!(
+            group_lines(&[2, 4, 5, u64::MAX - 1]),
+            ["2", "4-5", "18446744073709551614"]
+        );
+        assert_eq!(
+            group_lines(&[u64::MAX - 1, u64::MAX]),
+            ["18446744073709551614-18446744073709551615"]
+        );
+        assert!(group_lines(&[]).is_empty());
+    }
 
     /// A failed save must leave the previous run available for coverage comparisons.
     #[cfg(unix)]
