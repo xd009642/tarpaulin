@@ -221,7 +221,15 @@ impl LineAnalysis {
     /// Cover all tokens in the given tokenstream
     pub fn cover_token_stream(&mut self, tokens: TokenStream, contents: Option<&str>) {
         for token in tokens {
-            self.cover_span(token.span(), contents);
+            match (token, contents) {
+                (proc_macro2::TokenTree::Group(group), None) => {
+                    // The group span includes comments between its tokens.
+                    self.cover_span(group.span_open(), None);
+                    self.cover_token_stream(group.stream(), None);
+                    self.cover_span(group.span_close(), None);
+                }
+                (token, contents) => self.cover_span(token.span(), contents),
+            }
         }
     }
 

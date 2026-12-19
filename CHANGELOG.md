@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep generic function lines with trailing comments or URL strings in coverage
 - Respect `#[cfg_attr(tarpaulin, ignore)]` when including tests in coverage
 - Exclude functions gated by inactive Cargo features from line coverage
 - Keep dependency features separate from local features in `cfg` checks

@@ -115,8 +115,8 @@ impl SourceAnalysis {
         } else {
             if is_inline || is_generic || force_cover {
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
-                // We need to force cover!
-                analysis.cover_span(func.block.span(), Some(ctx.file_contents));
+                // Use Rust's tokens to distinguish comments from comment markers in strings.
+                analysis.cover_token_stream(func.block.to_token_stream(), None);
             }
             if self
                 .process_statements(&func.block.stmts, ctx)
