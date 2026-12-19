@@ -3428,3 +3428,23 @@ fn excluded_module_with_child_directory() {
         assert!(!filtered.contains(&root.join("lib.rs")));
     }
 }
+
+/// A crate-level exclusion on the library only applies to its modules,
+/// even when other crate roots share the source directory.
+#[test]
+fn excluded_library_keeps_binary_roots() {
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/excluded_library/Cargo.toml");
+    let config = Config::with_manifest(manifest);
+    let analysis = SourceAnalysis::get_analysis(&config);
+    // The source walker uses Cargo's root without the Windows verbatim prefix.
+    let src = config.root().join("src");
+    for binary in ["main.rs", "bin/tool.rs"] {
+        assert!(
+            !analysis.lines[&src.join(binary)].should_ignore(1),
+            "{binary}"
+        );
+    }
+    assert!(analysis.lines[&src.join("lib.rs")].should_ignore(2));
+    assert!(analysis.lines[&src.join("internal.rs")].should_ignore(1));
+}
