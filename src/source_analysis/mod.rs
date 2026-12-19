@@ -417,30 +417,19 @@ impl SourceAnalysis {
                             self.find_ignorable_lines(&ctx);
                             self.process_items(&file.items, &ctx);
 
-                            let mut ignored_files = ctx.ignore_mods.into_inner();
-                            for f in ignored_files.drain() {
-                                if f.is_file() {
-                                    filtered_files.insert(f);
-                                } else {
-                                    let walker = WalkDir::new(f).into_iter();
-                                    for e in walker
-                                        .filter_map(std::result::Result::ok)
-                                        .filter(is_source_file)
-                                    {
-                                        filtered_files.insert(e.path().to_path_buf());
-                                    }
-                                }
-                            }
                             self.get_line_analysis(path.to_path_buf())
                                 .maybe_ignore_first_line(&content);
+                        } else if path.ends_with("lib.rs") {
+                            // A library can share src/ with independent binary crates.
+                            // Follow its module declarations instead of excluding all of src/.
+                            self.get_line_analysis(path.to_path_buf()).ignore_all();
+                            self.ignore_nested_modules(&file.items, &ctx);
                         } else {
-                            // Now we need to ignore not only this file but if it is a lib.rs or
-                            // mod.rs we need to get the others
                             let bad_module =
                                 match (path.parent(), path.file_name().map(OsStr::to_string_lossy))
                                 {
                                     (Some(p), Some(n)) => {
-                                        if n == "lib.rs" || n == "mod.rs" {
+                                        if n == "mod.rs" {
                                             Some(p.to_path_buf())
                                         } else {
                                             let ignore = p.join(n.trim_end_matches(".rs"));
@@ -463,6 +452,19 @@ impl SourceAnalysis {
                             }
                             let analysis = self.get_line_analysis(path.to_path_buf());
                             analysis.ignore_span(file.span());
+                        }
+                        for f in ctx.ignore_mods.into_inner() {
+                            if f.is_file() {
+                                filtered_files.insert(f);
+                            } else {
+                                let walker = WalkDir::new(f).into_iter();
+                                for e in walker
+                                    .filter_map(std::result::Result::ok)
+                                    .filter(is_source_file)
+                                {
+                                    filtered_files.insert(e.path().to_path_buf());
+                                }
+                            }
                         }
                     }
                 }

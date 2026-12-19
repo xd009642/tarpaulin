@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep binary targets coverable when the library has a crate-level exclusion
 - Exclude both the module file and its child directory from coverage
 - Resolve nested excluded modules in `main.rs` relative to the crate root
 - Keep functions on the first source line coverable regardless of modifiers or indentation
