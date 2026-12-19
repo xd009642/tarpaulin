@@ -220,6 +220,11 @@ impl SourceAnalysis {
     }
 
     fn visit_if(&mut self, if_block: &ExprIf, ctx: &Context) -> SubResult {
+        if !self.check_attr_list(&if_block.attrs, ctx) {
+            self.get_line_analysis(ctx.file.to_path_buf())
+                .ignore_tokens(if_block);
+            return SubResult::Ok;
+        }
         let condition = self.process_expr(&if_block.cond, ctx);
 
         // Ignoring a block or an inline macro can also erase the condition on
