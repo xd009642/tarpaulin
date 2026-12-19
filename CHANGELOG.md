@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep the first trace when `Ord::min` compares traces on the same line
 - Show more precision when rounding hides a `--fail-under` shortfall
 - Keep coverage for unreadable source files in JSON reports
 - Show uncovered lines up to the maximum line number without overflow

@@ -107,12 +107,6 @@ impl Ord for Trace {
     fn cmp(&self, other: &Trace) -> Ordering {
         self.line.cmp(&other.line)
     }
-    fn max(self, other: Trace) -> Trace {
-        if self.line > other.line { self } else { other }
-    }
-    fn min(self, other: Trace) -> Trace {
-        if self.line < other.line { self } else { other }
-    }
 }
 
 /// Amount of data coverable in the provided slice traces
@@ -405,6 +399,15 @@ impl TraceMap {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// Trace ordering is by line. Ord::min breaks ties in favour of its first argument.
+    #[test]
+    fn min_keeps_first_trace_on_same_line() {
+        let first = Trace::new_stub(5);
+        let mut second = Trace::new_stub(5);
+        second.stats = CoverageStat::Line(1);
+        assert_eq!(first.clone().min(second), first);
+    }
 
     #[test]
     #[allow(clippy::many_single_char_names)]
