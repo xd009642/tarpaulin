@@ -3526,3 +3526,23 @@ fn conditional_test_ignore() {
         }
     }
 }
+
+/// Library callers can supply just a span or a token stream. Explicit
+/// line exclusions must still win when there is no source text.
+#[test]
+fn force_cover_without_source_text() {
+    let source = "fn f() {\n    first();\n    second();\n}";
+    let function: ItemFn = parse_str(source).expect("parse function");
+    for contents in [None, Some(source)] {
+        let mut span = LineAnalysis::default();
+        let mut tokens = LineAnalysis::default();
+        span.add_to_ignore([2]);
+        tokens.add_to_ignore([2]);
+        span.cover_span(function.block.span(), contents);
+        tokens.cover_token_stream(function.block.to_token_stream(), contents);
+        for lines in [span, tokens] {
+            assert!(!lines.is_force_covered(2));
+            assert!(lines.is_force_covered(3));
+        }
+    }
+}
