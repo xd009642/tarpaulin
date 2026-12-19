@@ -100,6 +100,9 @@ pub struct Config {
     /// Duration to wait before a timeout occurs
     #[serde(deserialize_with = "humantime_serde", rename = "timeout")]
     pub test_timeout: Duration,
+    /// Distinguishes an explicit timeout from the CLI default during merging.
+    #[serde(skip)]
+    timeout_explicit: bool,
     /// Build in release mode
     pub release: bool,
     /// Build the tests only don't run coverage
@@ -266,6 +269,7 @@ impl Config {
             included_files_raw: vec![],
             varargs: vec![],
             test_timeout: default_test_timeout(),
+            timeout_explicit: false,
             release: false,
             all_features: false,
             no_run: false,
@@ -361,7 +365,11 @@ impl From<ConfigArgs> for ConfigWrapper {
             included_files_raw: args.include_files.iter().map(Pattern::to_string).collect(),
             included_files: RefCell::new(args.include_files),
             varargs: args.args,
-            test_timeout: Duration::from_secs(args.timeout.unwrap_or(60)),
+            test_timeout: args
+                .timeout
+                .map(Duration::from_secs)
+                .unwrap_or_else(default_test_timeout),
+            timeout_explicit: args.timeout.is_some(),
             release: args.release,
             no_run: args.no_run,
             locked: args.locked,
@@ -741,8 +749,9 @@ impl Config {
             self.fail_under = other.fail_under;
         }
 
-        if other.test_timeout != default_test_timeout() {
+        if other.timeout_explicit || other.test_timeout != default_test_timeout() {
             self.test_timeout = other.test_timeout;
+            self.timeout_explicit = other.timeout_explicit;
         }
 
         if self.profile.is_none() && other.profile.is_some() {
@@ -999,6 +1008,24 @@ mod tests {
     use crate::args::TarpaulinCli;
 
     use super::*;
+
+    /// An explicit timeout overrides the file even when it equals the CLI default.
+    #[test]
+    fn timeout_precedence() {
+        let default = default_test_timeout().as_secs();
+        for (timeout, expected) in [(None, 600), (Some(default), default), (Some(30), 30)] {
+            let args = TarpaulinCli::parse_from(
+                ["tarpaulin", "--ignore-config"]
+                    .into_iter()
+                    .map(String::from)
+                    .chain(timeout.map(|s| format!("--timeout={s}"))),
+            );
+            let cli = ConfigWrapper::from(args.config).0.remove(0);
+            let sections = Config::parse_config_toml("[tests]\ntimeout = '10m'");
+            let merged = Config::get_config_vec(sections, cli);
+            assert_eq!(merged.0[0].test_timeout, Duration::from_secs(expected));
+        }
+    }
 
     #[test]
     fn is_root_absolute() {

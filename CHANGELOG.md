@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Respect an explicit `--timeout` when it matches the default
 - Preserve non-UTF-8 environment values when running LLVM tests
 - Avoid adding an empty library search path when the inherited value is empty
 - Allow direct `cargo-tarpaulin` options inside LLVM coverage runs
