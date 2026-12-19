@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Avoid adding an empty library search path when the inherited value is empty
 - Allow direct `cargo-tarpaulin` options inside LLVM coverage runs
 - Read `avoid-cfg-tarpaulin`, `fail-immediately` and `profraw-folder` from `tarpaulin.toml`
 - Calculate each Cobertura package's line rate from its own classes, excluding subpackages

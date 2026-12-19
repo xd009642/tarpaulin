@@ -150,6 +150,10 @@ impl TestBinary {
 
     /// Convert linker paths to an LD_LIBRARY_PATH.
     pub fn ld_library_path(&self) -> String {
+        self.prepend_linker_paths(env::var(LD_PATH_VAR).ok().as_deref())
+    }
+
+    fn prepend_linker_paths(&self, inherited: Option<&str>) -> String {
         cfg_if::cfg_if! {
             if #[cfg(windows)] {
                 const PATH_SEP: &str = ";";
@@ -164,9 +168,9 @@ impl TestBinary {
             .map(|x| x.display().to_string())
             .collect::<Vec<String>>()
             .join(PATH_SEP);
-        if let Ok(ld) = env::var(LD_PATH_VAR) {
+        if let Some(ld) = inherited.filter(|path| !path.is_empty()) {
             new_vals.push_str(PATH_SEP);
-            new_vals.push_str(ld.as_str());
+            new_vals.push_str(ld);
         }
         new_vals
     }
@@ -983,6 +987,20 @@ pub fn llvm_coverage_rustflag() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty inherited search path must not add the working directory.
+    #[test]
+    fn empty_library_path_adds_no_search_entry() {
+        let mut binary = TestBinary::new(PathBuf::from("test"), None);
+        binary.linker_paths.push(PathBuf::from("native"));
+        assert_eq!(binary.prepend_linker_paths(None), "native");
+        assert_eq!(binary.prepend_linker_paths(Some("")), "native");
+        let path = binary.prepend_linker_paths(Some("other"));
+        assert_eq!(
+            env::split_paths(&path).collect::<Vec<_>>(),
+            [PathBuf::from("native"), PathBuf::from("other")]
+        );
+    }
 
     /// Selector values must not become Cargo options, on Unix or Windows (cargo#17684).
     #[test]
