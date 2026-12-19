@@ -3266,3 +3266,32 @@ fn excluded_if_respects_cfg() {
         assert!(!lines.should_ignore(8));
     }
 }
+
+/// An uninstrumented loop header can share a line with an instrumented
+/// binding or call. Only the standalone header should be ignored.
+#[test]
+fn loop_headers_with_other_code_keep_coverage() {
+    let lines = analyse_source(
+        "fn f<T>(input: Option<T>) {
+        match input {
+            Some(x) => loop {
+                work(&x);
+            },
+            None => {}
+        }
+        let value = loop {
+            break 42;
+        };
+        work(value); loop {
+            break;
+        }
+        loop {
+            break;
+        }
+    }",
+    );
+    for line in [3, 8, 11] {
+        assert!(lines.is_force_covered(line), "line {line}");
+    }
+    assert!(lines.should_ignore(14));
+}

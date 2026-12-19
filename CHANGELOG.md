@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep coverage for code before `loop` on the same line
 - Respect coverage exclusions on `if` statements
 - Keep the callee in coverage when function arguments span multiple lines
 - Allow events to be added to a saved log without panicking
