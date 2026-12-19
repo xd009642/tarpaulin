@@ -50,6 +50,13 @@ impl Add for CoverageStat {
             (CoverageStat::Branch(ref l), CoverageStat::Branch(ref r)) => {
                 CoverageStat::Branch(l + r)
             }
+            (CoverageStat::Condition(mut left), CoverageStat::Condition(right)) => {
+                left.resize(left.len().max(right.len()), LogicState::default());
+                for (state, other) in left.iter_mut().zip(&right) {
+                    *state = &*state + other;
+                }
+                CoverageStat::Condition(left)
+            }
             t => t.0,
         }
     }
@@ -399,6 +406,28 @@ impl TraceMap {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// Each condition retains both outcomes seen across runs, in either merge order.
+    #[test]
+    fn merge_condition_outcomes() {
+        let yes = LogicState {
+            been_true: true,
+            been_false: false,
+        };
+        let no = LogicState {
+            been_true: false,
+            been_false: true,
+        };
+        let both = LogicState {
+            been_true: true,
+            been_false: true,
+        };
+        let first = CoverageStat::Condition(vec![yes, no]);
+        let second = CoverageStat::Condition(vec![no, no, yes]);
+        let expected = CoverageStat::Condition(vec![both, no, yes]);
+        assert_eq!(first.clone() + second.clone(), expected);
+        assert_eq!(second + first, expected);
+    }
 
     #[test]
     #[allow(clippy::many_single_char_names)]
