@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Show more precision when rounding hides a `--fail-under` shortfall
 - Keep coverage for unreadable source files in JSON reports
 - Keep the previous coverage report when saving a new run fails
 - Include functions that share a source line range in LCOV reports
