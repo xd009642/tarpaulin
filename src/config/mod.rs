@@ -545,6 +545,7 @@ impl Config {
 
     pub fn set_manifest(&mut self, manifest: PathBuf) {
         self.manifest = manifest;
+        self.metadata.take();
     }
 
     pub fn output_dir(&self) -> PathBuf {
@@ -676,7 +677,7 @@ impl Config {
         self.offline |= other.offline;
         self.stderr |= other.stderr;
         if self.manifest != other.manifest && self.manifest == default_manifest() {
-            self.manifest = other.manifest.clone();
+            self.set_manifest(other.manifest.clone());
         }
         for obj in &other.objects {
             if !self.objects.contains(obj) {
@@ -1025,6 +1026,26 @@ mod tests {
             let merged = Config::get_config_vec(sections, cli);
             assert_eq!(merged.0[0].test_timeout, Duration::from_secs(expected));
         }
+    }
+
+    /// Metadata from the first project must not determine a new project's root.
+    #[test]
+    fn changing_manifest_refreshes_metadata() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let other = root.join("tests/data/simple_project");
+        let mut config = Config::default();
+        assert_eq!(config.root(), root);
+        let target = root.join("target");
+        config.set_target_dir(target.clone());
+
+        let manifest = other.join("Cargo.toml");
+        let mut merged = config.clone();
+        merged.merge(&Config::with_manifest(manifest.clone()));
+        config.set_manifest(manifest);
+
+        assert_eq!(config.root(), other);
+        assert_eq!(merged.root(), other);
+        assert_eq!(config.target_dir(), target);
     }
 
     #[test]

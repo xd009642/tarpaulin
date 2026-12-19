@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Refresh Cargo metadata when the manifest changes
 - Respect an explicit `--timeout` when it matches the default
 - Preserve non-UTF-8 environment values when running LLVM tests
 - Avoid adding an empty library search path when the inherited value is empty
