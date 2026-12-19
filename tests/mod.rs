@@ -65,7 +65,13 @@ fn llvm_cli_preserves_user_wrapper_in_nested_run() {
         r#"
 #[test]
 fn run_nested_coverage() {
-    let status = std::process::Command::new(std::env::var_os("NESTED_TARPAULIN").expect("nested binary"))
+    let binary = std::env::var_os("NESTED_TARPAULIN").expect("nested binary");
+    // Direct CLI options must not be mistaken for a compiler in wrapper mode.
+    let version = std::process::Command::new(&binary)
+        .arg("--version")
+        .output().expect("read nested Tarpaulin version");
+    assert!(version.status.success(), "{version:?}");
+    let status = std::process::Command::new(binary)
         .args(["tarpaulin", "--engine", "llvm", "--no-run", "--offline", "--ignore-config"])
         .current_dir("../nested")
         .status().expect("run nested Tarpaulin");
