@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Use CLI options when a relative `--config` path is missing
 - Refresh Cargo metadata when the manifest changes
 - Respect an explicit `--timeout` when it matches the default
 - Preserve non-UTF-8 environment values when running LLVM tests

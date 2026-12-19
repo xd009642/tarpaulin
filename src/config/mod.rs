@@ -396,15 +396,12 @@ impl From<ConfigArgs> for ConfigWrapper {
         };
         if args.ignore_config {
             Self(vec![args_config])
-        } else if let Some(mut path) = args.config {
-            if path.is_relative() {
-                path = env::current_dir()
-                    .unwrap()
-                    .join(path)
-                    .canonicalize()
-                    .unwrap();
-            }
-            let confs = Config::load_config_file(path);
+        } else if let Some(path) = args.config {
+            let confs = if path.is_relative() {
+                path.canonicalize().and_then(Config::load_config_file)
+            } else {
+                Config::load_config_file(path)
+            };
             Config::get_config_vec(confs, args_config)
         } else if let Some(cfg) = args_config.check_for_configs() {
             let confs = Config::load_config_file(cfg);
@@ -1046,6 +1043,25 @@ mod tests {
         assert_eq!(config.root(), other);
         assert_eq!(merged.root(), other);
         assert_eq!(config.target_dir(), target);
+    }
+
+    /// A missing config falls back to CLI options regardless of how the path is written.
+    #[test]
+    fn missing_config_uses_cli_options() {
+        let dir = tempfile::tempdir_in(".").expect("create empty directory");
+        let relative =
+            Path::new(dir.path().file_name().expect("directory name")).join("missing.toml");
+        let absolute = env::current_dir()
+            .expect("current directory")
+            .join(&relative);
+        for path in [relative, absolute] {
+            let mut args = TarpaulinCli::parse_from(["tarpaulin", "--release"]);
+            args.config.config = Some(path);
+            let configs = ConfigWrapper::from(args.config).0;
+            assert_eq!(configs.len(), 1);
+            assert!(configs[0].release);
+            assert!(configs[0].config.is_none());
+        }
     }
 
     #[test]
