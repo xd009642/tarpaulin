@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep the previous coverage report when saving a new run fails
 - Include functions that share a source line range in LCOV reports
 - Handle non-UTF-8 source paths in LCOV reports
 - Handle non-UTF-8 source paths in Cobertura reports
