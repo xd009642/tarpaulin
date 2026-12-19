@@ -1,7 +1,6 @@
 use crate::config::Config;
 use crate::errors::RunError;
 use crate::traces::{CoverageStat, TraceMap};
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 
@@ -27,37 +26,39 @@ fn write_lcov(mut file: impl Write, coverage_data: &TraceMap) -> Result<(), RunE
         let mut fnda: Vec<String> = vec![];
         let mut da: Vec<(u64, u64)> = vec![];
 
-        let mut fn_locs = coverage_data
-            .get_functions(&path)
-            .map(|x| ((x.start, x.end), &x.name))
-            .collect::<BTreeMap<_, _>>();
-
-        let mut first_fn = fn_locs.pop_first();
+        let mut functions: Vec<_> = coverage_data
+            .get_functions(path)
+            .map(|f| ((f.start, f.end), &f.name))
+            .collect();
+        functions.sort_unstable();
+        let mut functions = functions.into_iter().peekable();
 
         for trace in traces {
             // Traces are sorted, so functions ending before this line have no
             // remaining traces to match.
-            while first_fn.is_some_and(|((_, end), _)| end < trace.line) {
-                first_fn = fn_locs.pop_first();
+            while functions
+                .peek()
+                .is_some_and(|((_, end), _)| *end < trace.line)
+            {
+                functions.next();
             }
 
-            match &first_fn {
-                Some(((start, end), name)) if (*start..=*end).contains(&trace.line) => {
-                    let fn_hits = match trace.stats {
-                        CoverageStat::Line(hits) => hits,
-                        _ => {
-                            return Err(RunError::Lcov(
-                                "Function doesn't have hits number".to_string(),
-                            ));
-                        }
-                    };
+            if let Some(&((start, end), _)) = functions.peek()
+                && (start..=end).contains(&trace.line)
+            {
+                let fn_hits = match trace.stats {
+                    CoverageStat::Line(hits) => hits,
+                    _ => {
+                        return Err(RunError::Lcov(
+                            "Function doesn't have hits number".to_string(),
+                        ));
+                    }
+                };
 
+                while let Some((_, name)) = functions.next_if(|(range, _)| *range == (start, end)) {
                     fns.push(format!("FN:{},{}", trace.line, name));
                     fnda.push(format!("FNDA:{fn_hits},{name}"));
-
-                    first_fn = fn_locs.pop_first();
                 }
-                _ => {}
             }
 
             if let CoverageStat::Line(hits) = trace.stats {
@@ -106,6 +107,41 @@ mod tests {
     use std::collections::HashMap;
     use std::io::Cursor;
     use std::path::{Path, PathBuf};
+
+    /// Separate functions on one source line share its hit count.
+    #[test]
+    fn functions_sharing_a_line() {
+        let path = Path::new("lib.rs");
+        let mut traces = TraceMap::new();
+        let mut trace = Trace::new_stub(3);
+        trace.stats = CoverageStat::Line(4);
+        traces.add_trace(path, trace);
+        let functions = ["f", "g"]
+            .into_iter()
+            .map(|name| Function {
+                name: name.into(),
+                start: 3,
+                end: 3,
+            })
+            .collect();
+        traces.set_functions(HashMap::from([(path.to_path_buf(), functions)]));
+        let mut data = Vec::new();
+        write_lcov(&mut data, &traces).expect("write LCOV report");
+        let records = Reader::new(data.as_slice())
+            .collect::<Result<Vec<_>, _>>()
+            .expect("parse LCOV report");
+        assert!(records.contains(&Record::FunctionsFound { found: 2 }));
+        for name in ["f", "g"] {
+            assert!(records.contains(&Record::FunctionName {
+                name: name.into(),
+                start_line: 3
+            }));
+            assert!(records.contains(&Record::FunctionData {
+                name: name.into(),
+                count: 4
+            }));
+        }
+    }
 
     /// Keep the source record readable when the path contains invalid UTF-8.
     #[cfg(unix)]
