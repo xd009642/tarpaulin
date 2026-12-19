@@ -3316,3 +3316,26 @@ fn match_arms_in_call_arguments() {
         assert!(!lines.should_ignore(6));
     }
 }
+
+/// Nested fields, continued expressions and struct updates can all call
+/// functions. Plain values still need no separate coverage.
+#[test]
+fn struct_literals_keep_computed_values() {
+    let lines = analyse_source(
+        "fn f() -> Outer {
+        Outer {
+            inner: Inner {
+                x: foo(),
+                y: 1,
+            },
+            sum: foo()
+                + bar(),
+            ..Default::default()
+        }
+    }",
+    );
+    for line in [4, 7, 8, 9] {
+        assert!(!lines.should_ignore(line), "line {line}");
+    }
+    assert!(lines.should_ignore(5));
+}

@@ -1,5 +1,5 @@
 use crate::source_analysis::prelude::*;
-use syn::{punctuated::Pair, punctuated::Punctuated, token::Comma};
+use syn::{punctuated::Punctuated, token::Comma};
 
 impl SourceAnalysis {
     pub(crate) fn process_expr(&mut self, expr: &Expr, ctx: &Context) -> SubResult {
@@ -426,27 +426,28 @@ impl SourceAnalysis {
 
     fn visit_struct_expr(&mut self, structure: &ExprStruct, ctx: &Context) -> SubResult {
         let mut cover: HashSet<usize> = HashSet::new();
-        for field in structure.fields.pairs() {
-            let first = match field {
-                Pair::Punctuated(t, _) => t,
-                Pair::End(t) => t,
-            };
-            let span = match first.member {
-                Member::Named(ref i) => i.span(),
-                Member::Unnamed(ref i) => i.span,
-            };
-            match first.expr {
-                Expr::Lit(_) | Expr::Path(_) => {}
-                _ => {
-                    cover.insert(span.start().line);
-                }
-            }
-        }
+        cover_struct_values(structure, &mut cover);
         let x = get_line_range(structure).filter(|x| !cover.contains(x));
         let analysis = self.get_line_analysis(ctx.file.to_path_buf());
         analysis.add_to_ignore(x);
         // struct expressions are never unreachable by themselves
         SubResult::Ok
+    }
+}
+
+fn cover_struct_values(structure: &ExprStruct, cover: &mut HashSet<usize>) {
+    let fields = structure
+        .fields
+        .iter()
+        .map(|field| (field.member.span(), &field.expr));
+    let update = structure.rest.as_deref().map(|expr| (expr.span(), expr));
+    for (span, value) in fields.chain(update) {
+        match value {
+            Expr::Lit(_) | Expr::Path(_) => continue,
+            Expr::Struct(inner) => cover_struct_values(inner, cover),
+            expr => cover.extend(get_line_range(expr)),
+        }
+        cover.insert(span.start().line);
     }
 }
 

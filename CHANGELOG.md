@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep calls in struct fields and update expressions coverable
 - Exclude unreachable match arms in multiline call arguments
 - Keep coverage for code before `loop` on the same line
 - Respect coverage exclusions on `if` statements
