@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Read the default `Config` back from JSON
 - Use CLI options when a relative `--config` path is missing
 - Refresh Cargo metadata when the manifest changes
 - Respect an explicit `--timeout` when it matches the default

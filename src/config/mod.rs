@@ -7,7 +7,6 @@ use cargo_metadata::{Metadata, MetadataCommand};
 #[cfg(feature = "coveralls")]
 use coveralls_api::CiService;
 use glob::Pattern;
-use humantime_serde::deserialize as humantime_serde;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::cell::{Ref, RefCell};
@@ -98,7 +97,7 @@ pub struct Config {
     #[serde(alias = "workspace")]
     pub all: bool,
     /// Duration to wait before a timeout occurs
-    #[serde(deserialize_with = "humantime_serde", rename = "timeout")]
+    #[serde(deserialize_with = "deserialize_duration", rename = "timeout")]
     pub test_timeout: Duration,
     /// Distinguishes an explicit timeout from the CLI default during merging.
     #[serde(skip)]
@@ -1061,6 +1060,20 @@ mod tests {
             assert_eq!(configs.len(), 1);
             assert!(configs[0].release);
             assert!(configs[0].config.is_none());
+        }
+    }
+
+    /// Config accepts its own serialised defaults and keeps subsecond timeouts.
+    #[test]
+    fn config_json_round_trip() {
+        let mut config = Config::default();
+        for timeout in [config.test_timeout, Duration::from_millis(250)] {
+            config.test_timeout = timeout;
+            let json = serde_json::to_string(&config).expect("serialise config");
+            let parsed: Config = serde_json::from_str(&json).expect("read serialised config");
+            assert_eq!(parsed.test_timeout, timeout);
+            #[cfg(feature = "coveralls")]
+            assert_eq!(parsed.ci_tool, None);
         }
     }
 
