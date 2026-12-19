@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Show uncovered lines up to the maximum line number without overflow
 - Keep the previous coverage report when saving a new run fails
 - Include functions that share a source line range in LCOV reports
 - Handle non-UTF-8 source paths in LCOV reports
