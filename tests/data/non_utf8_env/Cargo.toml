@@ -1,0 +1,4 @@
+[package]
+name = "non_utf8_env"
+version = "0.1.0"
+edition = "2024"

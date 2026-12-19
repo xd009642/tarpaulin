@@ -561,6 +561,19 @@ fn llvm_sanity_test() {
     check_percentage_with_config("follow_exe", 1.0f64, true, config);
 }
 
+/// LLVM test processes must inherit environment values byte for byte on Unix.
+#[test]
+#[cfg(unix)]
+fn llvm_preserves_non_utf8_environment() {
+    use std::os::unix::ffi::OsStrExt;
+
+    set_env_var("TEST_BYTES", OsStr::from_bytes(b"\xff"));
+    let mut config = Config::default();
+    config.set_engine(TraceEngine::Llvm);
+    config.set_include_tests(true);
+    check_percentage_with_config("non_utf8_env", 1.0, true, config);
+}
+
 /// Explicitly exercises the ptrace engine on platforms where it is available, even if the
 /// platform's default engine is LLVM.
 #[test]
