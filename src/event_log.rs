@@ -11,7 +11,7 @@ use crate::statemachine::TracerAction;
 use crate::traces::Location;
 #[cfg(ptrace_supported)]
 use crate::traces::TraceMap;
-use chrono::offset::Local;
+use chrono::{DateTime, Local};
 #[cfg(ptrace_supported)]
 use nix::libc::*;
 #[cfg(ptrace_supported)]
@@ -31,7 +31,7 @@ pub struct EventLog {
     start: Option<Instant>,
     manifest_paths: HashSet<PathBuf>,
     #[serde(skip)]
-    output_folder: PathBuf,
+    output_folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Eq, PartialEq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -189,7 +189,7 @@ impl EventLog {
             events: RefCell::new(vec![]),
             start: Some(Instant::now()),
             manifest_paths,
-            output_folder: config.output_dir(),
+            output_folder: Some(config.output_dir()),
         }
     }
 
@@ -227,19 +227,87 @@ impl EventLog {
                 .push(EventWrapper::new(Event::Marker(None), self.start.unwrap()));
         }
     }
+
+    fn save_at(&mut self, timestamp: DateTime<Local>) {
+        // Only a new recording has an output folder, and it is saved once.
+        let Some(folder) = self.output_folder.take() else {
+            return;
+        };
+        let stem = format!("tarpaulin_{}", timestamp.format("%Y%m%d%H%M%S"));
+        let mut path = folder.join(format!("{stem}.json"));
+        for suffix in 1.. {
+            match File::create_new(&path) {
+                Ok(output) => {
+                    info!("Serializing tarpaulin debug log to {}", path.display());
+                    if let Err(e) = serde_json::to_writer(output, self) {
+                        warn!("Failed to serialise or write result: {e}");
+                    }
+                    return;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    path = folder.join(format!("{stem}_{suffix}.json"));
+                }
+                Err(e) => {
+                    warn!("Failed to create log file {}: {e}", path.display());
+                    return;
+                }
+            }
+        }
+    }
 }
 
 impl Drop for EventLog {
     fn drop(&mut self) {
-        let fname = format!("tarpaulin_{}.json", Local::now().format("%Y%m%d%H%M%S"));
-        let path = self.output_folder.join(fname);
-        info!("Serializing tarpaulin debug log to {}", path.display());
-        if let Ok(output) = File::create(path) {
-            if let Err(e) = serde_json::to_writer(output, self) {
-                warn!("Failed to serialise or write result: {e}");
-            }
-        } else {
-            warn!("Failed to create log file");
+        self.save_at(Local::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use rusty_fork::rusty_fork_test;
+
+    rusty_fork_test! {
+        // Inspecting an existing log must leave the working directory untouched.
+        #[test]
+        fn reading_a_log_does_not_write_one() {
+            let dir = tempfile::tempdir().expect("create empty directory");
+            std::env::set_current_dir(dir.path()).expect("enter temporary directory");
+            let log: EventLog = serde_json::from_str(r#"{"events":[],"manifest_paths":[]}"#)
+                .expect("read event log");
+            drop(log);
+            assert!(dir.path().read_dir().expect("list log files").next().is_none());
         }
+    }
+
+    /// Saving two logs with the same timestamp must preserve both recordings.
+    #[test]
+    fn preserve_logs_with_same_timestamp() {
+        let dir = tempfile::tempdir().expect("create output directory");
+        let mut config = Config::default();
+        config.output_directory = Some(dir.path().to_owned());
+        let mut log = EventLog::new(HashSet::new(), &config);
+        log.push_config("original".into());
+        let mut copy = log.clone();
+        copy.push_config("copy".into());
+        let timestamp = Local::now();
+        log.save_at(timestamp);
+        copy.save_at(timestamp);
+        let contents = dir
+            .path()
+            .read_dir()
+            .expect("list log files")
+            .map(|entry| {
+                std::fs::read_to_string(entry.expect("read entry").path()).expect("read log")
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(contents.len(), 2);
+        assert!(
+            contents
+                .iter()
+                .any(|s| s.contains("original") && !s.contains("copy"))
+        );
+        assert!(contents.iter().any(|s| s.contains("copy")));
     }
 }
