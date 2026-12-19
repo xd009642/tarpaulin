@@ -3412,3 +3412,19 @@ fn nested_modules_under_binary_root() {
         );
     }
 }
+
+/// A module can have both a source file and a directory of children.
+/// Excluding the module must skip both, without swallowing its siblings.
+#[test]
+fn excluded_module_with_child_directory() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/excluded_module/src");
+    for include in [false, true] {
+        let mut config = Config::default();
+        config.set_include_tests(include);
+        let mut filtered = HashSet::new();
+        SourceAnalysis::new().analyse_package(&root.join("lib.rs"), &root, &config, &mut filtered);
+        assert_eq!(filtered.contains(&root.join("tests.rs")), !include);
+        assert_eq!(filtered.contains(&root.join("tests/helper.rs")), !include);
+        assert!(!filtered.contains(&root.join("lib.rs")));
+    }
+}
