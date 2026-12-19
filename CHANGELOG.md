@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Honour `cover_span` and `cover_token_stream` without source text
 - Respect `#[cfg_attr(tarpaulin, ignore)]` when including tests in coverage
 - Exclude functions gated by inactive Cargo features from line coverage
 - Keep dependency features separate from local features in `cfg` checks

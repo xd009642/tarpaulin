@@ -256,7 +256,9 @@ impl LineAnalysis {
             }
         }
         for i in span.start().line..=span.end().line {
-            if !self.ignore.contains(&Lines::Line(i)) && useful_lines.contains(&i) {
+            if !self.ignore.contains(&Lines::Line(i))
+                && (contents.is_none() || useful_lines.contains(&i))
+            {
                 self.cover.insert(i);
             }
         }
