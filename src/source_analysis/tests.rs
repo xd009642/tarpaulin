@@ -3546,3 +3546,28 @@ fn force_cover_without_source_text() {
         }
     }
 }
+
+/// Comments have no tokens of their own. Neither a trailing comment nor
+/// a comment marker inside a string should hide executable tokens.
+#[test]
+fn force_cover_code_with_comment_markers() {
+    let lines = analyse_source(
+        r#"fn f<T>() {
+        work(); // note
+        let url = "https://example.com";
+        work(); /* note */
+        let glob = "dir/*";
+        work(); /* start
+           /* nested */
+           end */ work();
+        // standalone
+        /* standalone */
+    }"#,
+    );
+    for line in [2, 3, 4, 5, 6, 8] {
+        assert!(lines.is_force_covered(line), "line {line}");
+    }
+    for line in [7, 9, 10] {
+        assert!(!lines.is_force_covered(line), "line {line}");
+    }
+}
