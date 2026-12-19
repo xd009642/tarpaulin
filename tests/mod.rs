@@ -33,6 +33,25 @@ mod test_types;
 mod utils;
 mod workspaces;
 
+/// Both invocation forms should identify the bad value for a recognised option.
+#[test]
+fn cli_identifies_invalid_timeout() {
+    for subcommand in [None, Some("tarpaulin")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-tarpaulin"))
+            .env_remove("__TARPAULIN_COVERAGE_FLAGS")
+            .args(subcommand)
+            .args(["--timeout", "bad-timeout"])
+            .output()
+            .expect("run Tarpaulin with an invalid timeout");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            error.contains("--timeout") && error.contains("bad-timeout"),
+            "{error}"
+        );
+    }
+}
+
 /// A Tarpaulin run inside an instrumented test must preserve the user wrapper
 /// and instrument its own project without chaining back to the outer Tarpaulin.
 #[test]

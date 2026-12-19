@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Show invalid option values when running `cargo-tarpaulin` directly
 - Accept seconds and duration strings for `post-test-delay` in `tarpaulin.toml`
 - Read the default `Config` back from JSON
 - Use CLI options when a relative `--config` path is missing
