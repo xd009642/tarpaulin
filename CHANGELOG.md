@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Include functions that share a source line range in LCOV reports
 - Handle non-UTF-8 source paths in LCOV reports
 - Handle non-UTF-8 source paths in Cobertura reports
 - List Cobertura packages in a stable order
