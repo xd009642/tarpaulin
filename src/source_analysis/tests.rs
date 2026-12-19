@@ -3295,3 +3295,24 @@ fn loop_headers_with_other_code_keep_coverage() {
     }
     assert!(lines.should_ignore(14));
 }
+
+/// Wrapping a match in a constructor or method argument must keep its
+/// successful arm coverable and exclude the unreachable fallback.
+#[test]
+fn match_arms_in_call_arguments() {
+    for callee in ["Ok", "out.push"] {
+        let lines = analyse_source(&format!(
+            "fn f(x: u32) {{
+            {callee}(match x {{
+                0 => work(),
+                _ => unreachable!(),
+            }});
+            {callee}(match x {{ 0 => work(), _ => unreachable!() }});
+        }}"
+        ));
+        assert!(!lines.should_ignore(2));
+        assert!(!lines.should_ignore(3));
+        assert!(lines.should_ignore(4));
+        assert!(!lines.should_ignore(6));
+    }
+}

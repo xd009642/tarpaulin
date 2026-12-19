@@ -337,10 +337,27 @@ impl SourceAnalysis {
         }
     }
 
+    fn coverable_args(&mut self, args: &Punctuated<Expr, Comma>, ctx: &Context) -> HashSet<usize> {
+        let mut lines = HashSet::new();
+        for arg in args {
+            if matches!(arg, Expr::Lit(_)) {
+                continue;
+            }
+            let range = get_line_range(arg);
+            // A single-line match shares its call's coverage. Ignoring a fallback
+            // on that line would hide the reachable arms too.
+            if matches!(arg, Expr::Match(_)) && range.len() > 1 {
+                self.process_expr(arg, ctx);
+            }
+            lines.extend(range);
+        }
+        lines
+    }
+
     fn visit_callable(&mut self, call: &ExprCall, ctx: &Context) -> SubResult {
         if self.check_attr_list(&call.attrs, ctx) {
             if !call.args.is_empty() && call.span().start().line != call.span().end().line {
-                let lines = get_coverable_args(&call.args);
+                let lines = self.coverable_args(&call.args, ctx);
                 let start = call.func.span().end().line + 1;
                 let lines = (start..=call.span().end().line).filter(|x| !lines.contains(x));
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
@@ -362,7 +379,7 @@ impl SourceAnalysis {
             self.process_expr(&meth.receiver, ctx);
             let start = meth.receiver.span().end().line + 1;
             let range = get_line_range(meth);
-            let lines = get_coverable_args(&meth.args);
+            let lines = self.coverable_args(&meth.args, ctx);
             let lines = (start..range.end).filter(|x| !lines.contains(x));
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             analysis.add_to_ignore(lines);
@@ -471,19 +488,4 @@ fn pat_ident_is_path_by_convention(i: &PatIdent) -> bool {
             .chars()
             .next()
             .is_some_and(|c| c.is_ascii_uppercase())
-}
-
-fn get_coverable_args(args: &Punctuated<Expr, Comma>) -> HashSet<usize> {
-    let mut lines: HashSet<usize> = HashSet::new();
-    for a in args.iter() {
-        match *a {
-            Expr::Lit(_) => {}
-            _ => {
-                for i in get_line_range(a) {
-                    lines.insert(i);
-                }
-            }
-        }
-    }
-    lines
 }

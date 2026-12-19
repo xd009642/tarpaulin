@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Exclude unreachable match arms in multiline call arguments
 - Keep coverage for code before `loop` on the same line
 - Respect coverage exclusions on `if` statements
 - Keep the callee in coverage when function arguments span multiple lines
