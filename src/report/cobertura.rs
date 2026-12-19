@@ -97,22 +97,22 @@ impl Report {
         let timestamp = Utc::now().timestamp();
         let sources = render_sources(config);
         let packages = render_packages(config, traces);
-        let mut line_rate = 0.0;
-        let mut branch_rate = 0.0;
-
-        if !packages.is_empty() {
-            line_rate = traces.coverage_percentage();
-            branch_rate = 0.0;
-        }
+        let lines_covered = traces.total_covered();
+        let lines_valid = traces.total_coverable();
+        let line_rate = if lines_valid > 0 {
+            lines_covered as f64 / lines_valid as f64
+        } else {
+            0.0
+        };
 
         Ok(Report {
             timestamp,
-            lines_covered: traces.total_covered(),
-            lines_valid: traces.total_coverable(),
+            lines_covered,
+            lines_valid,
             line_rate,
             branches_covered: 0,
             branches_valid: 0,
-            branch_rate,
+            branch_rate: 0.0,
             sources,
             packages,
         })
@@ -411,6 +411,15 @@ mod tests {
     use crate::traces::*;
     use std::collections::HashSet;
     use std::path::PathBuf;
+
+    /// Empty files count as zero coverage even when they form a package.
+    #[test]
+    fn no_coverable_lines() {
+        let mut map = TraceMap::new();
+        map.add_file(Path::new("src/empty.rs"));
+        let report = Report::render(&Config::default(), &map).expect("render empty report");
+        assert_eq!(report.line_rate, 0.0);
+    }
 
     /// A package counts lines across its own classes, regardless of nested packages.
     #[test]

@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Report zero coverage in Cobertura when no lines are coverable
 - Show invalid option values when running `cargo-tarpaulin` directly
 - Accept seconds and duration strings for `timeout` and `post-test-delay` in `tarpaulin.toml`
 - Use CLI options when a relative `--config` path is missing
