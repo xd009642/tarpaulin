@@ -3385,3 +3385,30 @@ fn first_line_with_function_code() {
         assert_eq!(analysis.lines[&path].should_ignore(1), ignored, "{source}");
     }
 }
+
+/// Both binary and library roots resolve nested modules relative to
+/// their directory. An ordinary module introduces its own directory.
+#[test]
+fn nested_modules_under_binary_root() {
+    let config = Config::default();
+    let file_contents = "#[cfg(test)] mod tests { mod helper; }";
+    let file = parse_file(file_contents).expect("parse module declarations");
+    for (root, expected) in [
+        ("src/main.rs", "src/tests/helper.rs"),
+        ("src/lib.rs", "src/tests/helper.rs"),
+        ("src/other.rs", "src/other/tests/helper.rs"),
+    ] {
+        let ctx = Context {
+            config: &config,
+            file_contents,
+            file: Path::new(root),
+            ignore_mods: RefCell::default(),
+            symbol_stack: RefCell::default(),
+        };
+        SourceAnalysis::new().process_items(&file.items, &ctx);
+        assert!(
+            ctx.ignore_mods.borrow().contains(Path::new(expected)),
+            "{root}"
+        );
+    }
+}
