@@ -38,7 +38,7 @@
 ///   </packages>
 /// </coverage>
 /// ```
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 use std::error;
 use std::fmt;
 use std::fs::File;
@@ -272,7 +272,7 @@ struct Package {
 }
 
 fn render_packages(config: &Config, traces: &TraceMap) -> Vec<Package> {
-    let dirs: HashSet<&Path> = traces
+    let dirs: BTreeSet<&Path> = traces
         .files()
         .into_iter()
         .filter_map(|x| x.parent())
@@ -411,6 +411,23 @@ mod tests {
     use crate::traces::*;
     use std::collections::HashSet;
     use std::path::PathBuf;
+
+    /// Keep package order stable across exports, as for the classes in each package.
+    #[test]
+    fn packages_follow_directory_order() {
+        let mut map = TraceMap::new();
+        for n in (0..16).rev() {
+            map.add_trace(Path::new(&format!("src/mod{n}/lib.rs")), Trace::new_stub(1));
+        }
+        let report = Report::render(&Config::default(), &map).expect("render packages");
+        assert!(
+            report
+                .packages
+                .iter()
+                .map(|p| Path::new(&p.name))
+                .is_sorted()
+        );
+    }
 
     /// Empty files count as zero coverage even when they form a package.
     #[test]
