@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Accept seconds and duration strings for `post-test-delay` in `tarpaulin.toml`
 - Read the default `Config` back from JSON
 - Use CLI options when a relative `--config` path is missing
 - Refresh Cargo metadata when the manifest changes

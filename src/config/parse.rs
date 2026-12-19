@@ -95,6 +95,25 @@ pub(super) fn deserialize_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Du
     })
 }
 
+pub(super) fn deserialize_delay<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Duration>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(
+        untagged,
+        expecting = "seconds, a duration string or a table with secs and nanos"
+    )]
+    enum Delay {
+        Seconds(u64),
+        Duration(#[serde(deserialize_with = "deserialize_duration")] Duration),
+    }
+
+    Ok(Option::<Delay>::deserialize(d)?.map(|delay| match delay {
+        Delay::Seconds(s) => Duration::from_secs(s),
+        Delay::Duration(d) => d,
+    }))
+}
+
 #[cfg(feature = "coveralls")]
 pub fn deserialize_ci_server<'de, D>(d: D) -> Result<Option<CiService>, D::Error>
 where
