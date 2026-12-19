@@ -17,7 +17,7 @@ use nix::libc::*;
 #[cfg(ptrace_supported)]
 use nix::sys::{signal::Signal, wait::WaitStatus};
 use serde::{Deserialize, Serialize};
-use std::cell::RefCell;
+use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::fs::File;
 use std::path::PathBuf;
@@ -28,7 +28,7 @@ use tracing::{info, warn};
 pub struct EventLog {
     events: RefCell<Vec<EventWrapper>>,
     #[serde(skip)]
-    start: Option<Instant>,
+    start: OnceCell<(Instant, f64)>,
     manifest_paths: HashSet<PathBuf>,
     #[serde(skip)]
     output_folder: Option<PathBuf>,
@@ -48,13 +48,6 @@ pub struct EventWrapper {
     event: Event,
     // The time this was created in seconds
     created: f64,
-}
-
-impl EventWrapper {
-    fn new(event: Event, since: Instant) -> Self {
-        let created = Instant::now().duration_since(since).as_secs_f64();
-        Self { event, created }
-    }
 }
 
 #[derive(Clone, Default, Eq, PartialEq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -187,30 +180,37 @@ impl EventLog {
     pub fn new(manifest_paths: HashSet<PathBuf>, config: &Config) -> Self {
         Self {
             events: RefCell::new(vec![]),
-            start: Some(Instant::now()),
+            start: OnceCell::from((Instant::now(), 0.0)),
             manifest_paths,
             output_folder: Some(config.output_dir()),
         }
     }
 
+    fn push(&self, event: Event) {
+        let mut events = self.events.borrow_mut();
+        // Instants cannot be serialised. Resume from the last recorded timestamp.
+        let (start, offset) = self.start.get_or_init(|| {
+            (
+                Instant::now(),
+                events.last().map_or(0.0, |event| event.created),
+            )
+        });
+        events.push(EventWrapper {
+            event,
+            created: offset + start.elapsed().as_secs_f64(),
+        });
+    }
+
     pub fn push_binary(&self, binary: TestBinary) {
-        self.events.borrow_mut().push(EventWrapper::new(
-            Event::BinaryLaunch(binary),
-            self.start.unwrap(),
-        ));
+        self.push(Event::BinaryLaunch(binary));
     }
 
     pub fn push_trace(&self, event: TraceEvent) {
-        self.events
-            .borrow_mut()
-            .push(EventWrapper::new(Event::Trace(event), self.start.unwrap()));
+        self.push(Event::Trace(event));
     }
 
     pub fn push_config(&self, name: String) {
-        self.events.borrow_mut().push(EventWrapper::new(
-            Event::ConfigLaunch(name),
-            self.start.unwrap(),
-        ));
+        self.push(Event::ConfigLaunch(name));
     }
 
     pub fn push_marker(&self) {
@@ -222,9 +222,7 @@ impl EventLog {
             .filter(|x| matches!(x.event, Event::Marker(_)))
             .is_none()
         {
-            self.events
-                .borrow_mut()
-                .push(EventWrapper::new(Event::Marker(None), self.start.unwrap()));
+            self.push(Event::Marker(None));
         }
     }
 
@@ -267,6 +265,22 @@ mod tests {
     use super::*;
 
     use rusty_fork::rusty_fork_test;
+
+    /// New events on a restored log follow its existing timeline.
+    #[test]
+    fn append_after_deserialisation() {
+        let log: EventLog = serde_json::from_str(
+            r#"{"events":[{"ConfigLaunch":"first","created":42.0}],"manifest_paths":[]}"#,
+        )
+        .expect("read a recorded run");
+        log.push_config("second".into());
+        log.push_trace(TraceEvent::default());
+        log.push_marker();
+        log.push_marker();
+        let events = log.events.borrow();
+        assert_eq!(events.len(), 4);
+        assert!(events.iter().map(|event| event.created).is_sorted());
+    }
 
     rusty_fork_test! {
         // Inspecting an existing log must leave the working directory untouched.
