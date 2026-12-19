@@ -3219,3 +3219,27 @@ fn get_function_names() {
 
     assert_eq!(functions, &expected_fns);
 }
+
+/// Wrapping literal arguments must keep the call itself coverable, while
+/// the literal lines still need no separate coverage.
+#[test]
+fn multiline_calls_keep_the_callee() {
+    let lines = analyse_source(
+        "fn f() {
+        work(
+            1,
+            2,
+        );
+        work(
+            value(),
+            2,
+        );
+    }",
+    );
+    assert!(!lines.should_ignore(2));
+    assert!(lines.should_ignore(3));
+    assert!(lines.should_ignore(4));
+    assert!(!lines.should_ignore(6));
+    assert!(!lines.should_ignore(7));
+    assert!(lines.should_ignore(8));
+}

@@ -329,7 +329,8 @@ impl SourceAnalysis {
         if self.check_attr_list(&call.attrs, ctx) {
             if !call.args.is_empty() && call.span().start().line != call.span().end().line {
                 let lines = get_coverable_args(&call.args);
-                let lines = get_line_range(call).filter(|x| !lines.contains(x));
+                let start = call.func.span().end().line + 1;
+                let lines = (start..=call.span().end().line).filter(|x| !lines.contains(x));
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                 analysis.add_to_ignore(lines);
             }

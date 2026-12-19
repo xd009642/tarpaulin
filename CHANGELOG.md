@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep the callee in coverage when function arguments span multiple lines
 - Allow events to be added to a saved log without panicking
 - Prevent reading or cloning an event log from overwriting saved logs
 - Preserve condition outcomes from both runs when merging coverage
