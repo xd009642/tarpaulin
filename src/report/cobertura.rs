@@ -284,7 +284,7 @@ fn render_packages(config: &Config, traces: &TraceMap) -> Vec<Package> {
 }
 
 fn render_package(config: &Config, traces: &TraceMap, pkg: &Path) -> Package {
-    let name = config.strip_base_dir(pkg).to_str().unwrap().to_string();
+    let name = config.strip_base_dir(pkg).to_string_lossy().into_owned();
 
     let files = traces.iter().filter(|(file, _)| file.parent() == Some(pkg));
     let package_traces = files.clone().flat_map(|(_, traces)| traces);
@@ -328,11 +328,11 @@ struct Class {
 fn render_class(config: &Config, traces: &[Trace], file: &Path) -> Option<Class> {
     let name = file
         .file_stem()
-        .map(|x| x.to_str().unwrap())
         .unwrap_or_default()
-        .to_string();
+        .to_string_lossy()
+        .into_owned();
 
-    let file_name = config.strip_base_dir(file).to_str().unwrap().to_string();
+    let file_name = config.strip_base_dir(file).to_string_lossy().into_owned();
     let coverable = amount_coverable(traces.iter());
     if coverable == 0 {
         None
@@ -411,6 +411,24 @@ mod tests {
     use crate::traces::*;
     use std::collections::HashSet;
     use std::path::PathBuf;
+
+    /// A Unix path can have non-UTF-8 bytes in both its directory and its file name.
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_source_path() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let mut map = TraceMap::new();
+        let file = Path::new(OsStr::from_bytes(b"src\xff/lib\xfe.rs"));
+        map.add_trace(file, Trace::new_stub(1));
+
+        let report = Report::render(&Config::default(), &map).expect("render non-UTF-8 path");
+        let package = &report.packages[0];
+        assert_eq!(package.name, "src�");
+        assert_eq!(package.classes[0].name, "lib�");
+        assert_eq!(package.classes[0].file_name, "src�/lib�.rs");
+    }
 
     /// Keep package order stable across exports, as for the classes in each package.
     #[test]
