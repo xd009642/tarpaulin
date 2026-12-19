@@ -23,9 +23,6 @@ impl SourceAnalysis {
             if check_cfg_attr(&attr.meta, ctx) {
                 check_cover = false;
             } else if attr.meta.path().is_ident("cfg") {
-                if eval_cfg_attr(&attr.meta, ctx) == Some(false) {
-                    check_cover = false;
-                }
                 let mut skip = false;
                 let _ = attr.parse_nested_meta(|meta| {
                     skip |=
@@ -151,15 +148,16 @@ fn active_features(ctx: &Context<'_>) -> HashSet<String> {
     }
 
     if !ctx.config.no_default_features {
-        add_feature("default", &package.features, &mut active);
+        add_feature("default", package, &mut active);
     }
 
     if let Some(features) = ctx.config.features.as_ref() {
         for feature in features.split(',').flat_map(str::split_ascii_whitespace) {
-            let feature = feature
-                .rsplit_once('/')
-                .map_or(feature, |(_, feature)| feature);
-            add_feature(feature, &package.features, &mut active);
+            let feature = match feature.split_once('/') {
+                Some((name, local)) if name == package.name.as_str() => local,
+                _ => feature,
+            };
+            add_feature(feature, package, &mut active);
         }
     }
 
@@ -181,26 +179,27 @@ fn package_for_file<'a>(
         .map(|(package, _)| package)
 }
 
-fn add_feature(
-    feature: &str,
-    features: &std::collections::BTreeMap<String, Vec<String>>,
-    active: &mut HashSet<String>,
-) {
-    if !features.contains_key(feature) || !active.insert(feature.to_string()) {
+fn add_feature(feature: &str, package: &cargo_metadata::Package, active: &mut HashSet<String>) {
+    // dep/feature enables an optional dependency, but dep?/feature
+    // leaves it alone. The suffix belongs to the dependency in both cases.
+    let local = if let Some((name, _)) = feature.split_once('/') {
+        if !package
+            .dependencies
+            .iter()
+            .any(|dep| dep.optional && dep.rename.as_ref().unwrap_or(&dep.name) == name)
+        {
+            return;
+        }
+        name
+    } else {
+        feature
+    };
+    let Some(children) = package.features.get(local) else {
         return;
-    }
-
-    for dependency in &features[feature] {
-        let dependency_feature = dependency
-            .strip_prefix("dep:")
-            .unwrap_or(dependency)
-            .split_once('?')
-            .map_or(dependency.as_str(), |(_, feature)| feature)
-            .split_once('/')
-            .map_or(dependency.as_str(), |(_, feature)| feature);
-
-        if features.contains_key(dependency_feature) {
-            add_feature(dependency_feature, features, active);
+    };
+    if active.insert(local.to_string()) {
+        for child in children {
+            add_feature(child, package, active);
         }
     }
 }
@@ -222,18 +221,18 @@ pub(crate) fn check_cfg_attr(attr: &Meta, ctx: &Context<'_>) -> bool {
             });
         }
     } else if id.is_ident("cfg") {
-        // Function attributes reach this check without going through eval_cfg_attr.
+        if eval_cfg_attr(attr, ctx) == Some(false) {
+            return true;
+        }
+        // An explicit coverage exclusion applies even when rustc builds the item.
         if let Meta::List(ml) = attr {
             let _ = ml.parse_nested_meta(|nested| {
                 if nested.path.is_ident("not") {
                     nested.parse_nested_meta(|meta| {
-                        ignore_span |= meta.path.is_ident("tarpaulin_include")
-                            || (meta.path.is_ident("tarpaulin") && !ctx.config.avoid_cfg_tarpaulin);
+                        ignore_span |= meta.path.is_ident("tarpaulin_include");
                         Ok(())
                     })
                 } else {
-                    ignore_span |=
-                        nested.path.is_ident("tarpaulin") && ctx.config.avoid_cfg_tarpaulin;
                     Ok(())
                 }
             });
@@ -243,11 +242,14 @@ pub(crate) fn check_cfg_attr(attr: &Meta, ctx: &Context<'_>) -> bool {
             let mut first = true;
             let mut is_tarpaulin = false;
             let _ = ml.parse_nested_meta(|nested| {
-                if first && nested.path.is_ident("tarpaulin") {
+                if first {
                     first = false;
-                    is_tarpaulin = true;
-                } else if !first && is_tarpaulin {
-                    if nested.path.is_ident("no_coverage") {
+                    is_tarpaulin =
+                        nested.path.is_ident("tarpaulin") && !ctx.config.avoid_cfg_tarpaulin;
+                } else if is_tarpaulin {
+                    if nested.path.is_ident("ignore") {
+                        ignore_span |= !ctx.config.run_ignored;
+                    } else if nested.path.is_ident("no_coverage") {
                         ignore_span = true;
                     } else if nested.path.is_ident("coverage") {
                         let _ = nested.parse_nested_meta(|nested| {

@@ -46,26 +46,14 @@ impl SourceAnalysis {
         res
     }
 
-    fn ignore_nested_modules(&mut self, items: &[Item], ctx: &Context) {
+    pub(super) fn ignore_nested_modules(&mut self, items: &[Item], ctx: &Context) {
         for item in items.iter() {
             if let Item::Mod(m) = item {
                 let _guard = ctx.push_to_symbol_stack(m.ident.to_string());
                 if let Some((_, ref items)) = m.content {
                     self.ignore_nested_modules(items, ctx);
                 } else {
-                    // ignore whole ass module
-                    let mut p = if let Some(parent) = ctx.file.parent() {
-                        parent.to_path_buf()
-                    } else {
-                        PathBuf::new()
-                    };
-                    match ctx.file.file_stem().and_then(|x| x.to_str()) {
-                        Some(name) if !["lib", "mod"].contains(&name) => {
-                            p.push(name);
-                        }
-                        _ => {}
-                    }
-                    record_ignored_module(ctx, p);
+                    record_ignored_module(ctx);
                 }
             }
         }
@@ -88,27 +76,7 @@ impl SourceAnalysis {
                     self.ignore_nested_modules(items, ctx);
                 }
             } else {
-                // This item was determined not to be covered, so we ignore it.
-                // Do a best-effort calculation of the path of the module
-                // corresponding to the mod item to ignore it.
-
-                // Get the file or directory name of the module containing the mod item
-                let mut p = if let Some(parent) = ctx.file.parent() {
-                    parent.to_path_buf()
-                } else {
-                    PathBuf::new()
-                };
-                match ctx.file.file_stem().and_then(|x| x.to_str()) {
-                    Some(name) if ["lib", "mod", "main"].contains(&name) => {
-                        // skip because these segments are transparent in module tree
-                    }
-                    Some(name) => p.push(name),
-                    None => warn!(
-                        "Could not read file stem of {:?}; sub-module path may be wrong",
-                        ctx.file
-                    ),
-                }
-                record_ignored_module(ctx, p);
+                record_ignored_module(ctx);
             }
         }
     }
@@ -147,8 +115,8 @@ impl SourceAnalysis {
         } else {
             if is_inline || is_generic || force_cover {
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
-                // We need to force cover!
-                analysis.cover_span(func.block.span(), Some(ctx.file_contents));
+                // Use Rust's tokens to distinguish comments from comment markers in strings.
+                analysis.cover_token_stream(func.block.to_token_stream(), None);
             }
             if self
                 .process_statements(&func.block.stmts, ctx)
@@ -160,7 +128,6 @@ impl SourceAnalysis {
                 analysis.ignore_tokens(func);
                 return;
             }
-            self.visit_generics(&func.sig.generics, ctx);
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             let line_number = func.sig.fn_token.span().start().line;
             let mut start_line = line_number;
@@ -171,11 +138,16 @@ impl SourceAnalysis {
                 analysis.add_to_ignore(start_line..line_number);
             }
             analysis.ignore.remove(&Lines::Line(line_number));
-            // Ignore multiple lines of fn decl
-            let decl_start = func.sig.fn_token.span().start().line + 1;
-            let stmts_start = func.block.span().start().line;
-            let lines = decl_start..=stmts_start;
-            analysis.add_to_ignore(lines);
+            // The final signature line, including a where clause, can also
+            // contain the first statement.
+            let brace = func.block.span().start().line;
+            let shares_line = func
+                .block
+                .stmts
+                .first()
+                .is_some_and(|stmt| stmt.span().start().line == brace);
+            let end = if shares_line { brace } else { brace + 1 };
+            analysis.add_to_ignore(line_number + 1..end);
         }
     }
 
@@ -296,15 +268,34 @@ fn write_impl_type(name: &mut String, tokens: TokenStream) {
     }
 }
 
-fn record_ignored_module(ctx: &Context, mut path: PathBuf) {
+fn record_ignored_module(ctx: &Context) {
+    let mut path = ctx
+        .file
+        .parent()
+        .unwrap_or_else(|| Path::new(""))
+        .to_path_buf();
+    if let Some(stem) = ctx.file.file_stem() {
+        // Crate roots and mod.rs do not introduce another path component.
+        if !matches!(stem.to_str(), Some("lib" | "main" | "mod")) {
+            path.push(stem);
+        }
+    }
     // Qualified names retain Rust's raw identifier syntax, but filenames do not.
     for name in ctx.symbol_stack.borrow().iter() {
         path.push(name.strip_prefix("r#").unwrap_or(name));
     }
-    if !path.exists() {
-        path.set_extension("rs");
+    let mut ignored = ctx.ignore_mods.borrow_mut();
+    let module_file = path.with_extension("rs");
+    // A module in foo.rs may have children under foo/, while foo/mod.rs
+    // and its children are all covered by the directory.
+    if path.is_dir() {
+        ignored.insert(path);
+        if module_file.is_file() {
+            ignored.insert(module_file);
+        }
+    } else {
+        ignored.insert(module_file);
     }
-    ctx.ignore_mods.borrow_mut().insert(path);
 }
 
 fn has_generic_arg<'a>(args: impl Iterator<Item = &'a FnArg>) -> bool {

@@ -17,12 +17,15 @@ pub enum CargoTarpaulinCli {
 
 impl CargoTarpaulinCli {
     pub fn from_args() -> TarpaulinCli {
-        match TarpaulinCli::try_parse() {
-            Ok(tarpaulin_cli) => tarpaulin_cli,
-            Err(err) if !err.use_stderr() => err.exit(),
-            Err(_) => match CargoTarpaulinCli::parse() {
-                CargoTarpaulinCli::Tarpaulin(tarpaulin_cli) => tarpaulin_cli,
-            },
+        // Pick the parser before parsing so a direct invocation keeps its own errors.
+        if std::env::args_os()
+            .nth(1)
+            .is_some_and(|arg| arg == "tarpaulin" || arg == "help")
+        {
+            let CargoTarpaulinCli::Tarpaulin(cli) = CargoTarpaulinCli::parse();
+            cli
+        } else {
+            TarpaulinCli::parse()
         }
     }
 }

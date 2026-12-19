@@ -5,6 +5,43 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep generic function lines with trailing comments or URL strings in coverage
+- Honour `cover_span` and `cover_token_stream` without source text
+- Respect `#[cfg_attr(tarpaulin, ignore)]` when including tests in coverage
+- Exclude functions gated by inactive Cargo features from line coverage
+- Keep dependency features separate from local features in `cfg` checks
+- Keep binary targets coverable when the library has a crate-level exclusion
+- Exclude both the module file and its child directory from coverage
+- Resolve nested excluded modules in `main.rs` relative to the crate root
+- Keep functions on the first source line coverable regardless of modifiers or indentation
+- Keep body code on the final line of a multiline function signature coverable
+- Keep calls in struct fields and update expressions coverable
+- Exclude unreachable match arms in multiline call arguments
+- Keep coverage for code before `loop` on the same line
+- Respect coverage exclusions on `if` statements
+- Keep the callee in coverage when function arguments span multiple lines
+- Allow events to be added to a saved log without panicking
+- Prevent reading or cloning an event log from overwriting saved logs
+- Preserve condition outcomes from both runs when merging coverage
+- Keep the first trace when `Ord::min` compares traces on the same line
+- Show more precision when rounding hides a `--fail-under` shortfall
+- Keep coverage for unreadable source files in JSON reports
+- Show uncovered lines up to the maximum line number without overflow
+- Keep the previous coverage report when saving a new run fails
+- Include functions that share a source line range in LCOV reports
+- Handle non-UTF-8 source paths in LCOV reports
+- Handle non-UTF-8 source paths in Cobertura reports
+- List Cobertura packages in a stable order
+- Report zero coverage in Cobertura when no lines are coverable
+- Show invalid option values when running `cargo-tarpaulin` directly
+- Accept seconds and duration strings for `post-test-delay` in `tarpaulin.toml`
+- Read the default `Config` back from JSON
+- Use CLI options when a relative `--config` path is missing
+- Refresh Cargo metadata when the manifest changes
+- Respect an explicit `--timeout` when it matches the default
+- Preserve non-UTF-8 environment values when running LLVM tests
+- Avoid adding an empty library search path when the inherited value is empty
+- Allow direct `cargo-tarpaulin` options inside LLVM coverage runs
 - Read `avoid-cfg-tarpaulin`, `fail-immediately` and `profraw-folder` from `tarpaulin.toml`
 - Calculate each Cobertura package's line rate from its own classes, excluding subpackages
 - Re-arm ptrace breakpoints after single-stepping so `--count` records repeated hits

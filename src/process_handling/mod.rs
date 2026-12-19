@@ -191,8 +191,12 @@ fn get_env_vars(
 ) -> HashMap<String, String> {
     // Cargo config resolution already skips non-forced values set in the environment.
     let mut envars = cargo_config.env_vars.clone();
-    for (key, value) in env::vars() {
-        envars.entry(key).or_insert(value);
+    // Command inherits non-UTF-8 entries unchanged. Only UTF-8 entries can
+    // participate in the string-based Cargo environment overrides here.
+    for (key, value) in env::vars_os() {
+        if let (Ok(key), Ok(value)) = (key.into_string(), value.into_string()) {
+            envars.entry(key).or_insert(value);
+        }
     }
     if config.verbose && !envars.contains_key("RUST_BACKTRACE") {
         envars.insert("RUST_BACKTRACE".to_string(), "1".to_string());
