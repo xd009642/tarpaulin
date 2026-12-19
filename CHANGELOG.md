@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Accept seconds and duration strings for `timeout` and `post-test-delay` in `tarpaulin.toml`
 - Use CLI options when a relative `--config` path is missing
 - Respect an explicit `--timeout` when it matches the default
 - Preserve non-UTF-8 environment values when running LLVM tests

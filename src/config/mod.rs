@@ -196,7 +196,10 @@ pub struct Config {
     /// Flag to include test functions in coverage statistics
     #[serde(rename = "include-tests")]
     include_tests: bool,
-    #[serde(rename = "post-test-delay")]
+    #[serde(
+        rename = "post-test-delay",
+        deserialize_with = "deserialize_optional_duration"
+    )]
     /// Delay after test to collect instrumentation files (LLVM only)
     pub post_test_delay: Option<Duration>,
     /// Other objects that should be included to get counter values from for instrumentation
@@ -1075,6 +1078,26 @@ mod tests {
             #[cfg(feature = "coveralls")]
             assert_eq!(parsed.ci_tool, None);
         }
+    }
+
+    /// Both duration settings accept CLI seconds, duration strings and structured values.
+    #[test]
+    fn duration_formats() {
+        for (value, expected) in [
+            ("3", Duration::from_secs(3)),
+            ("0", Duration::ZERO),
+            ("'250ms'", Duration::from_millis(250)),
+            ("{ secs = 2, nanos = 1 }", Duration::new(2, 1)),
+        ] {
+            let input =
+                format!("[tests]\nrelease = true\ntimeout = {value}\npost-test-delay = {value}");
+            let sections = Config::parse_config_toml(&input).expect("parse timeout and delay");
+            assert_eq!(sections[0].test_timeout, expected);
+            assert_eq!(sections[0].post_test_delay, Some(expected));
+            assert!(sections[0].release);
+        }
+        assert!(Config::parse_config_toml("[tests]\ntimeout = -1").is_err());
+        assert!(Config::parse_config_toml("[tests]\npost-test-delay = -1").is_err());
     }
 
     #[test]

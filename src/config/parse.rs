@@ -77,22 +77,36 @@ pub(super) fn canonicalize_path(mut path: PathBuf) -> PathBuf {
     path
 }
 
-// Config writes a structured Duration, while tarpaulin.toml uses strings such as "10m".
+// Config serialises durations as { secs, nanos } but also accepts seconds and strings like "10m".
 #[derive(Deserialize)]
 #[serde(
     untagged,
-    expecting = "a duration string or a table with secs and nanos"
+    expecting = "seconds, a duration string or a table with secs and nanos"
 )]
 enum DurationInput {
+    Seconds(u64),
     Human(humantime_serde::Serde<Duration>),
     Structured(Duration),
 }
 
+impl From<DurationInput> for Duration {
+    fn from(input: DurationInput) -> Self {
+        match input {
+            DurationInput::Seconds(seconds) => Duration::from_secs(seconds),
+            DurationInput::Human(value) => value.into_inner(),
+            DurationInput::Structured(duration) => duration,
+        }
+    }
+}
+
 pub(super) fn deserialize_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
-    Ok(match DurationInput::deserialize(d)? {
-        DurationInput::Human(value) => value.into_inner(),
-        DurationInput::Structured(value) => value,
-    })
+    DurationInput::deserialize(d).map(Duration::from)
+}
+
+pub(super) fn deserialize_optional_duration<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Duration>, D::Error> {
+    Ok(Option::<DurationInput>::deserialize(d)?.map(Duration::from))
 }
 
 #[cfg(feature = "coveralls")]
