@@ -3448,3 +3448,24 @@ fn excluded_library_keeps_binary_roots() {
     assert!(analysis.lines[&src.join("lib.rs")].should_ignore(2));
     assert!(analysis.lines[&src.join("internal.rs")].should_ignore(1));
 }
+
+/// A strong dependency reference enables the optional dependency. Neither
+/// form imports the dependency's feature into the current package.
+#[test]
+fn dependency_features_stay_scoped() {
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dependency_features/Cargo.toml");
+    let mut config = Config::with_manifest(manifest);
+    let lib = config.root().join("src/lib.rs");
+    for feature in ["strong", "weak", "outer/std", "other/std"] {
+        config.features = Some(feature.into());
+        let analysis = SourceAnalysis::get_analysis(&config);
+        let lines = &analysis.lines[&lib];
+        assert_eq!(lines.should_ignore(3), feature != "outer/std", "{feature}");
+        assert_eq!(
+            lines.should_ignore(7),
+            !matches!(feature, "strong" | "other/std"),
+            "{feature}"
+        );
+    }
+}
