@@ -3469,3 +3469,33 @@ fn dependency_features_stay_scoped() {
         );
     }
 }
+
+/// Function gates use the package's resolved local features. Unknown
+/// target predicates alone cannot rule a function out.
+#[test]
+fn cfg_feature_functions_follow_enabled_features() {
+    let path = feature_gated_module_root().join("src/lib.rs");
+    let file_contents = r#"#[cfg(feature = "feature_c")]
+        fn gated() { work() }
+        #[cfg(not(feature = "feature_c"))]
+        fn inverse() { work() }
+        #[cfg(any(feature = "feature_c", unix))]
+        fn uncertain() { work() }"#;
+    let file = parse_file(file_contents).expect("parse gated functions");
+    for features in [None, Some("feature_a")] {
+        let config = feature_config(features, true, false);
+        let ctx = Context {
+            config: &config,
+            file_contents,
+            file: &path,
+            ignore_mods: RefCell::default(),
+            symbol_stack: RefCell::default(),
+        };
+        let mut analysis = SourceAnalysis::new();
+        analysis.process_items(&file.items, &ctx);
+        let lines = &analysis.lines[&path];
+        assert_eq!(lines.should_ignore(2), features.is_none());
+        assert_eq!(lines.should_ignore(4), features.is_some());
+        assert!(!lines.should_ignore(6));
+    }
+}

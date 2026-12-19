@@ -23,9 +23,6 @@ impl SourceAnalysis {
             if check_cfg_attr(&attr.meta, ctx) {
                 check_cover = false;
             } else if attr.meta.path().is_ident("cfg") {
-                if eval_cfg_attr(&attr.meta, ctx) == Some(false) {
-                    check_cover = false;
-                }
                 let mut skip = false;
                 let _ = attr.parse_nested_meta(|meta| {
                     skip |=
@@ -224,18 +221,18 @@ pub(crate) fn check_cfg_attr(attr: &Meta, ctx: &Context<'_>) -> bool {
             });
         }
     } else if id.is_ident("cfg") {
-        // Function attributes reach this check without going through eval_cfg_attr.
+        if eval_cfg_attr(attr, ctx) == Some(false) {
+            return true;
+        }
+        // An explicit coverage exclusion applies even when rustc builds the item.
         if let Meta::List(ml) = attr {
             let _ = ml.parse_nested_meta(|nested| {
                 if nested.path.is_ident("not") {
                     nested.parse_nested_meta(|meta| {
-                        ignore_span |= meta.path.is_ident("tarpaulin_include")
-                            || (meta.path.is_ident("tarpaulin") && !ctx.config.avoid_cfg_tarpaulin);
+                        ignore_span |= meta.path.is_ident("tarpaulin_include");
                         Ok(())
                     })
                 } else {
-                    ignore_span |=
-                        nested.path.is_ident("tarpaulin") && ctx.config.avoid_cfg_tarpaulin;
                     Ok(())
                 }
             });
