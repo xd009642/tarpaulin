@@ -284,10 +284,18 @@ fn record_ignored_module(ctx: &Context) {
     for name in ctx.symbol_stack.borrow().iter() {
         path.push(name.strip_prefix("r#").unwrap_or(name));
     }
-    if !path.exists() {
-        path.set_extension("rs");
+    let mut ignored = ctx.ignore_mods.borrow_mut();
+    let module_file = path.with_extension("rs");
+    // A module in foo.rs may have children under foo/, while foo/mod.rs
+    // and its children are all covered by the directory.
+    if path.is_dir() {
+        ignored.insert(path);
+        if module_file.is_file() {
+            ignored.insert(module_file);
+        }
+    } else {
+        ignored.insert(module_file);
     }
-    ctx.ignore_mods.borrow_mut().insert(path);
 }
 
 fn has_generic_arg<'a>(args: impl Iterator<Item = &'a FnArg>) -> bool {
