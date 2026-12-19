@@ -3243,3 +3243,26 @@ fn multiline_calls_keep_the_callee() {
     assert!(!lines.should_ignore(7));
     assert!(lines.should_ignore(8));
 }
+
+/// A disabled `if` must not hide the reachable statement that follows it,
+/// even when both branches of the disabled expression diverge.
+#[test]
+fn excluded_if_respects_cfg() {
+    for body in ["work()", "unreachable!()"] {
+        let lines = analyse_source(&format!(
+            "fn f() {{
+            #[cfg(not(tarpaulin_include))]
+            if condition() {{
+                {body}
+            }} else {{
+                {body}
+            }}
+            work();
+        }}"
+        ));
+        for line in 2..=7 {
+            assert!(lines.should_ignore(line), "line {line}");
+        }
+        assert!(!lines.should_ignore(8));
+    }
+}
