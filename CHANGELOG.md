@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep the callee in coverage when function arguments span multiple lines
 - Keep both debug logs when two runs finish in the same second
 - Show more precision when rounding hides a `--fail-under` shortfall
 - Keep coverage for unreadable source files in JSON reports
