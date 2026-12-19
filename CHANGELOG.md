@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep functions on the first source line coverable regardless of modifiers or indentation
 - Keep body code on the final line of a multiline function signature coverable
 - Keep calls in struct fields and update expressions coverable
 - Exclude unreachable match arms in multiline call arguments

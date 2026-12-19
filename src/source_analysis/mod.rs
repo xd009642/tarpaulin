@@ -275,6 +275,17 @@ impl LineAnalysis {
         self.cover.contains(&line)
     }
 
+    // Line one sometimes gets a spurious coverage record. A function can
+    // start there even when the first token belongs to an enclosing impl.
+    fn maybe_ignore_first_line(&mut self, source: &str) {
+        if !source.starts_with("pub")
+            && !source.starts_with("fn")
+            && !self.functions.values().any(|&(start, _)| start == 1)
+        {
+            self.add_to_ignore([1]);
+        }
+    }
+
     /// Adds a line to the list of lines to ignore
     fn add_to_ignore(&mut self, lines: impl IntoIterator<Item = usize>) {
         if !self.ignore.contains(&Lines::All) {
@@ -420,7 +431,8 @@ impl SourceAnalysis {
                                     }
                                 }
                             }
-                            maybe_ignore_first_line(path, &mut self.lines);
+                            self.get_line_analysis(path.to_path_buf())
+                                .maybe_ignore_first_line(&content);
                         } else {
                             // Now we need to ignore not only this file but if it is a lib.rs or
                             // mod.rs we need to get the others
@@ -529,22 +541,6 @@ impl SourceAnalysis {
                     lines.sort();
                     trace!("Coverable lines: {:?}", lines);
                 }
-            }
-        }
-    }
-}
-
-/// lib.rs:1 can often show up as a coverable line when it's not. This ignores
-/// that line as long as it's not a real source line. This can also affect
-/// the main files for binaries in a project as well.
-fn maybe_ignore_first_line(file: &Path, result: &mut HashMap<PathBuf, LineAnalysis>) {
-    if let Ok(f) = File::open(file) {
-        let read_file = BufReader::new(f);
-        if let Some(Ok(first)) = read_file.lines().next() {
-            if !(first.starts_with("pub") || first.starts_with("fn")) {
-                let file = file.to_path_buf();
-                let line_analysis = result.entry(file).or_default();
-                line_analysis.add_to_ignore([1]);
             }
         }
     }

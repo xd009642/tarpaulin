@@ -3364,3 +3364,24 @@ fn function_body_on_final_signature_line() {
         assert!(lines.should_ignore(line), "line {line}");
     }
 }
+
+/// First-line filtering must preserve function entry points regardless of
+/// indentation, modifiers or an enclosing impl, while skipping a header.
+#[test]
+fn first_line_with_function_code() {
+    let dir = tempfile::tempdir().expect("create test source directory");
+    let path = dir.path().join("lib.rs");
+    for (source, ignored) in [
+        ("async fn f() { work() }", false),
+        ("const fn f() -> u8 { 1 }", false),
+        ("unsafe fn f() { work() }", false),
+        ("impl S { fn f(&self) { work() } }", false),
+        ("    pub fn f() { work() }", false),
+        ("// header\nfn f() { work() }", true),
+    ] {
+        std::fs::write(&path, source).expect("write source");
+        let mut analysis = SourceAnalysis::new();
+        analysis.analyse_package(&path, dir.path(), &Config::default(), &mut HashSet::new());
+        assert_eq!(analysis.lines[&path].should_ignore(1), ignored, "{source}");
+    }
+}
