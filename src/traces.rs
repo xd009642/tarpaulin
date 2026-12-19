@@ -107,12 +107,6 @@ impl Ord for Trace {
     fn cmp(&self, other: &Trace) -> Ordering {
         self.line.cmp(&other.line)
     }
-    fn max(self, other: Trace) -> Trace {
-        if self.line > other.line { self } else { other }
-    }
-    fn min(self, other: Trace) -> Trace {
-        if self.line < other.line { self } else { other }
-    }
 }
 
 /// Amount of data coverable in the provided slice traces
