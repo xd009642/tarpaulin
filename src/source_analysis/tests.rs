@@ -3339,3 +3339,28 @@ fn struct_literals_keep_computed_values() {
     }
     assert!(lines.should_ignore(5));
 }
+
+/// A multiline signature can end on the first statement's line. Wrapping
+/// the arguments or adding a where clause must not hide the body.
+#[test]
+fn function_body_on_final_signature_line() {
+    let lines = analyse_source(
+        "fn add(
+        a: u32,
+    ) -> u32 { a + 1 }
+    fn make<T>() -> T
+    where T: Default { T::default() }
+    fn normal(
+        a: u32,
+    ) -> u32 {
+        a + 1
+    }",
+    );
+    for line in [3, 5, 9] {
+        assert!(!lines.should_ignore(line), "line {line}");
+    }
+    assert!(lines.is_force_covered(5));
+    for line in [2, 7, 8] {
+        assert!(lines.should_ignore(line), "line {line}");
+    }
+}
