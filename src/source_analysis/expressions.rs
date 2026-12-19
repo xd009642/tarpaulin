@@ -314,10 +314,10 @@ impl SourceAnalysis {
     // LLVM does not consistently anchor a coverage region to the `loop` keyword line.
     // These might then be reported as coverage misses in force-covered functions,
     // so we ignore `loop` lines in force-covered functions.
-    // Bail if the body's first statement shares the line (`loop { stmt }`), since
-    // ignoring would swallow the statement's coverage.
+    // Keep the line if other code precedes the loop or the body starts on it.
     fn maybe_ignore_force_covered_loop_line(&mut self, loopex: &ExprLoop, ctx: &Context) {
-        let loop_line = loopex.loop_token.span().start().line;
+        let start = loopex.loop_token.span().start();
+        let loop_line = start.line;
         if let Some(first_stmt) = loopex.body.stmts.first() {
             if first_stmt.span().start().line <= loop_line {
                 return;
@@ -327,7 +327,14 @@ impl SourceAnalysis {
         if !analysis.is_force_covered(loop_line) {
             return;
         }
-        analysis.add_to_ignore([loop_line]);
+        if ctx
+            .file_contents
+            .lines()
+            .nth(loop_line - 1)
+            .is_some_and(|line| line.chars().take(start.column).all(char::is_whitespace))
+        {
+            analysis.add_to_ignore([loop_line]);
+        }
     }
 
     fn visit_callable(&mut self, call: &ExprCall, ctx: &Context) -> SubResult {
