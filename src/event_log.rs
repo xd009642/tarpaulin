@@ -31,7 +31,7 @@ pub struct EventLog {
     start: Option<Instant>,
     manifest_paths: HashSet<PathBuf>,
     #[serde(skip)]
-    output_folder: PathBuf,
+    output_folder: Option<PathBuf>,
 }
 
 #[derive(Clone, Eq, PartialEq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -189,7 +189,7 @@ impl EventLog {
             events: RefCell::new(vec![]),
             start: Some(Instant::now()),
             manifest_paths,
-            output_folder: config.output_dir(),
+            output_folder: Some(config.output_dir()),
         }
     }
 
@@ -231,15 +231,77 @@ impl EventLog {
 
 impl Drop for EventLog {
     fn drop(&mut self) {
-        let fname = format!("tarpaulin_{}.json", Local::now().format("%Y%m%d%H%M%S"));
-        let path = self.output_folder.join(fname);
-        info!("Serializing tarpaulin debug log to {}", path.display());
-        if let Ok(output) = File::create(path) {
-            if let Err(e) = serde_json::to_writer(output, self) {
-                warn!("Failed to serialise or write result: {e}");
+        let Some(folder) = &self.output_folder else {
+            // Reading a saved log does not start a new recording.
+            return;
+        };
+        let stem = format!("tarpaulin_{}", Local::now().format("%Y%m%d%H%M%S"));
+        let mut path = folder.join(format!("{stem}.json"));
+        for suffix in 1.. {
+            match File::create_new(&path) {
+                Ok(output) => {
+                    info!("Serializing tarpaulin debug log to {}", path.display());
+                    if let Err(e) = serde_json::to_writer(output, self) {
+                        warn!("Failed to serialise or write result: {e}");
+                    }
+                    return;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    path = folder.join(format!("{stem}_{suffix}.json"));
+                }
+                Err(e) => {
+                    warn!("Failed to create log file {}: {e}", path.display());
+                    return;
+                }
             }
-        } else {
-            warn!("Failed to create log file");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use rusty_fork::rusty_fork_test;
+
+    rusty_fork_test! {
+        // Inspecting an existing log must leave the working directory untouched.
+        #[test]
+        fn reading_a_log_does_not_write_one() {
+            let dir = tempfile::tempdir().expect("create empty directory");
+            std::env::set_current_dir(dir.path()).expect("enter temporary directory");
+            let log: EventLog = serde_json::from_str(r#"{"events":[],"manifest_paths":[]}"#)
+                .expect("read event log");
+            drop(log);
+            assert!(dir.path().read_dir().expect("list log files").next().is_none());
+        }
+    }
+
+    /// A clone that records extra events must not overwrite the original log.
+    #[test]
+    fn preserve_logs_dropped_together() {
+        let dir = tempfile::tempdir().expect("create output directory");
+        let mut config = Config::default();
+        config.output_directory = Some(dir.path().to_owned());
+        let log = EventLog::new(HashSet::new(), &config);
+        log.push_config("original".into());
+        let copy = log.clone();
+        copy.push_config("copy".into());
+        drop(log);
+        drop(copy);
+        let contents = dir
+            .path()
+            .read_dir()
+            .expect("list log files")
+            .map(|entry| {
+                std::fs::read_to_string(entry.expect("read entry").path()).expect("read log")
+            })
+            .collect::<Vec<_>>();
+        assert!(
+            contents
+                .iter()
+                .any(|s| s.contains("original") && !s.contains("copy"))
+        );
+        assert!(contents.iter().any(|s| s.contains("copy")));
     }
 }
