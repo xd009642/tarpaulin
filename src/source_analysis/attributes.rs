@@ -151,15 +151,16 @@ fn active_features(ctx: &Context<'_>) -> HashSet<String> {
     }
 
     if !ctx.config.no_default_features {
-        add_feature("default", &package.features, &mut active);
+        add_feature("default", package, &mut active);
     }
 
     if let Some(features) = ctx.config.features.as_ref() {
         for feature in features.split(',').flat_map(str::split_ascii_whitespace) {
-            let feature = feature
-                .rsplit_once('/')
-                .map_or(feature, |(_, feature)| feature);
-            add_feature(feature, &package.features, &mut active);
+            let feature = match feature.split_once('/') {
+                Some((name, local)) if name == package.name.as_str() => local,
+                _ => feature,
+            };
+            add_feature(feature, package, &mut active);
         }
     }
 
@@ -181,26 +182,27 @@ fn package_for_file<'a>(
         .map(|(package, _)| package)
 }
 
-fn add_feature(
-    feature: &str,
-    features: &std::collections::BTreeMap<String, Vec<String>>,
-    active: &mut HashSet<String>,
-) {
-    if !features.contains_key(feature) || !active.insert(feature.to_string()) {
+fn add_feature(feature: &str, package: &cargo_metadata::Package, active: &mut HashSet<String>) {
+    // dep/feature enables an optional dependency, but dep?/feature
+    // leaves it alone. The suffix belongs to the dependency in both cases.
+    let local = if let Some((name, _)) = feature.split_once('/') {
+        if !package
+            .dependencies
+            .iter()
+            .any(|dep| dep.optional && dep.rename.as_ref().unwrap_or(&dep.name) == name)
+        {
+            return;
+        }
+        name
+    } else {
+        feature
+    };
+    let Some(children) = package.features.get(local) else {
         return;
-    }
-
-    for dependency in &features[feature] {
-        let dependency_feature = dependency
-            .strip_prefix("dep:")
-            .unwrap_or(dependency)
-            .split_once('?')
-            .map_or(dependency.as_str(), |(_, feature)| feature)
-            .split_once('/')
-            .map_or(dependency.as_str(), |(_, feature)| feature);
-
-        if features.contains_key(dependency_feature) {
-            add_feature(dependency_feature, features, active);
+    };
+    if active.insert(local.to_string()) {
+        for child in children {
+            add_feature(child, package, active);
         }
     }
 }

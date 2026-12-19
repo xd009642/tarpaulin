@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Keep dependency features separate from local features in `cfg` checks
 - Keep binary targets coverable when the library has a crate-level exclusion
 - Exclude both the module file and its child directory from coverage
 - Resolve nested excluded modules in `main.rs` relative to the crate root
