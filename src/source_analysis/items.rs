@@ -160,7 +160,6 @@ impl SourceAnalysis {
                 analysis.ignore_tokens(func);
                 return;
             }
-            self.visit_generics(&func.sig.generics, ctx);
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             let line_number = func.sig.fn_token.span().start().line;
             let mut start_line = line_number;
@@ -171,11 +170,16 @@ impl SourceAnalysis {
                 analysis.add_to_ignore(start_line..line_number);
             }
             analysis.ignore.remove(&Lines::Line(line_number));
-            // Ignore multiple lines of fn decl
-            let decl_start = func.sig.fn_token.span().start().line + 1;
-            let stmts_start = func.block.span().start().line;
-            let lines = decl_start..=stmts_start;
-            analysis.add_to_ignore(lines);
+            // The final signature line, including a where clause, can also
+            // contain the first statement.
+            let brace = func.block.span().start().line;
+            let shares_line = func
+                .block
+                .stmts
+                .first()
+                .is_some_and(|stmt| stmt.span().start().line == brace);
+            let end = if shares_line { brace } else { brace + 1 };
+            analysis.add_to_ignore(line_number + 1..end);
         }
     }
 
