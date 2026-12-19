@@ -3499,3 +3499,30 @@ fn cfg_feature_functions_follow_enabled_features() {
         assert!(!lines.should_ignore(6));
     }
 }
+
+/// The documented conditional test exclusion only applies with the
+/// tarpaulin cfg enabled. Running ignored tests includes the body again.
+#[test]
+fn conditional_test_ignore() {
+    let source = "#[test]
+        #[cfg_attr(tarpaulin, ignore)]
+        fn conditional() {
+            work()
+        }
+        #[test]
+        #[ignore]
+        fn unconditional() {
+            work()
+        }";
+    for avoid in [false, true] {
+        for run_ignored in [false, true] {
+            let mut config = Config::default();
+            config.set_include_tests(true);
+            config.avoid_cfg_tarpaulin = avoid;
+            config.run_ignored = run_ignored;
+            let lines = analyse_source_with_config(source, &config);
+            assert_eq!(lines.should_ignore(4), !avoid && !run_ignored);
+            assert_eq!(lines.should_ignore(9), !run_ignored);
+        }
+    }
+}

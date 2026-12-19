@@ -5,6 +5,7 @@ file.
 
 ## [Unreleased]
 ### Fixed
+- Respect `#[cfg_attr(tarpaulin, ignore)]` when including tests in coverage
 - Exclude functions gated by inactive Cargo features from line coverage
 - Keep dependency features separate from local features in `cfg` checks
 - Keep binary targets coverable when the library has a crate-level exclusion

@@ -852,9 +852,16 @@ fn cargo_bin_exe_runtime_env() {
     run_config("cargo_bin_exe_runtime", config);
 }
 
+/// The only test eligible for coverage has `cfg_attr(tarpaulin, ignore)`.
+/// The other two functions are excluded by their cfg attributes in both runs.
 #[test]
 fn tarpaulin_attrs() {
-    check_percentage("tarpaulin_attrs", 0.0f64, true);
+    check_percentage("tarpaulin_attrs", 0.0, false);
+
+    let mut config = Config::default();
+    config.set_include_tests(true);
+    config.run_ignored = true;
+    check_percentage_with_config("tarpaulin_attrs", 1.0, true, config);
 }
 
 #[test]

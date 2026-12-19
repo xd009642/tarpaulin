@@ -242,11 +242,14 @@ pub(crate) fn check_cfg_attr(attr: &Meta, ctx: &Context<'_>) -> bool {
             let mut first = true;
             let mut is_tarpaulin = false;
             let _ = ml.parse_nested_meta(|nested| {
-                if first && nested.path.is_ident("tarpaulin") {
+                if first {
                     first = false;
-                    is_tarpaulin = true;
-                } else if !first && is_tarpaulin {
-                    if nested.path.is_ident("no_coverage") {
+                    is_tarpaulin =
+                        nested.path.is_ident("tarpaulin") && !ctx.config.avoid_cfg_tarpaulin;
+                } else if is_tarpaulin {
+                    if nested.path.is_ident("ignore") {
+                        ignore_span |= !ctx.config.run_ignored;
+                    } else if nested.path.is_ident("no_coverage") {
                         ignore_span = true;
                     } else if nested.path.is_ident("coverage") {
                         let _ = nested.parse_nested_meta(|nested| {
