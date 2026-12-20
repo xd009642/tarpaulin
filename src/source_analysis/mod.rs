@@ -85,10 +85,7 @@ impl<'a> Drop for StackGuard<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(crate) fn push_to_symbol_stack(&self, mut ident: String) -> StackGuard<'_> {
-        if !(ident.starts_with("<") && ident.ends_with(">")) {
-            ident = ident.replace(' ', "");
-        }
+    pub(crate) fn push_to_symbol_stack(&self, ident: String) -> StackGuard<'_> {
         self.symbol_stack.borrow_mut().push(ident);
         StackGuard(&self.symbol_stack)
     }
@@ -224,7 +221,15 @@ impl LineAnalysis {
     /// Cover all tokens in the given tokenstream
     pub fn cover_token_stream(&mut self, tokens: TokenStream, contents: Option<&str>) {
         for token in tokens {
-            self.cover_span(token.span(), contents);
+            match (token, contents) {
+                (proc_macro2::TokenTree::Group(group), None) => {
+                    // The group span includes comments between its tokens.
+                    self.cover_span(group.span_open(), None);
+                    self.cover_token_stream(group.stream(), None);
+                    self.cover_span(group.span_close(), None);
+                }
+                (token, contents) => self.cover_span(token.span(), contents),
+            }
         }
     }
 
@@ -237,7 +242,7 @@ impl LineAnalysis {
             static SINGLE_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s*//").unwrap());
             const MULTI_START: &str = "/*";
             const MULTI_END: &str = "*/";
-            let len = span.end().line - span.start().line;
+            let len = span.end().line - span.start().line + 1;
             let mut is_comment = false;
             for (i, line) in c.lines().enumerate().skip(span.start().line - 1).take(len) {
                 let is_code = if line.contains(MULTI_START) {
@@ -259,7 +264,9 @@ impl LineAnalysis {
             }
         }
         for i in span.start().line..=span.end().line {
-            if !self.ignore.contains(&Lines::Line(i)) && useful_lines.contains(&i) {
+            if !self.ignore.contains(&Lines::Line(i))
+                && (contents.is_none() || useful_lines.contains(&i))
+            {
                 self.cover.insert(i);
             }
         }
@@ -276,6 +283,17 @@ impl LineAnalysis {
     /// `cover_span` (generic, `#[inline]`, or generic impl method bodies).
     pub fn is_force_covered(&self, line: usize) -> bool {
         self.cover.contains(&line)
+    }
+
+    // Line one sometimes gets a spurious coverage record. A function can
+    // start there even when the first token belongs to an enclosing impl.
+    fn maybe_ignore_first_line(&mut self, source: &str) {
+        if !source.starts_with("pub")
+            && !source.starts_with("fn")
+            && !self.functions.values().any(|&(start, _)| start == 1)
+        {
+            self.add_to_ignore([1]);
+        }
     }
 
     /// Adds a line to the list of lines to ignore
@@ -409,29 +427,19 @@ impl SourceAnalysis {
                             self.find_ignorable_lines(&ctx);
                             self.process_items(&file.items, &ctx);
 
-                            let mut ignored_files = ctx.ignore_mods.into_inner();
-                            for f in ignored_files.drain() {
-                                if f.is_file() {
-                                    filtered_files.insert(f);
-                                } else {
-                                    let walker = WalkDir::new(f).into_iter();
-                                    for e in walker
-                                        .filter_map(std::result::Result::ok)
-                                        .filter(is_source_file)
-                                    {
-                                        filtered_files.insert(e.path().to_path_buf());
-                                    }
-                                }
-                            }
-                            maybe_ignore_first_line(path, &mut self.lines);
+                            self.get_line_analysis(path.to_path_buf())
+                                .maybe_ignore_first_line(&content);
+                        } else if path.ends_with("lib.rs") {
+                            // A library can share src/ with independent binary crates.
+                            // Follow its module declarations instead of excluding all of src/.
+                            self.get_line_analysis(path.to_path_buf()).ignore_all();
+                            self.ignore_nested_modules(&file.items, &ctx);
                         } else {
-                            // Now we need to ignore not only this file but if it is a lib.rs or
-                            // mod.rs we need to get the others
                             let bad_module =
                                 match (path.parent(), path.file_name().map(OsStr::to_string_lossy))
                                 {
                                     (Some(p), Some(n)) => {
-                                        if n == "lib.rs" || n == "mod.rs" {
+                                        if n == "mod.rs" {
                                             Some(p.to_path_buf())
                                         } else {
                                             let ignore = p.join(n.trim_end_matches(".rs"));
@@ -454,6 +462,19 @@ impl SourceAnalysis {
                             }
                             let analysis = self.get_line_analysis(path.to_path_buf());
                             analysis.ignore_span(file.span());
+                        }
+                        for f in ctx.ignore_mods.into_inner() {
+                            if f.is_file() {
+                                filtered_files.insert(f);
+                            } else {
+                                let walker = WalkDir::new(f).into_iter();
+                                for e in walker
+                                    .filter_map(std::result::Result::ok)
+                                    .filter(is_source_file)
+                                {
+                                    filtered_files.insert(e.path().to_path_buf());
+                                }
+                            }
                         }
                     }
                 }
@@ -532,22 +553,6 @@ impl SourceAnalysis {
                     lines.sort();
                     trace!("Coverable lines: {:?}", lines);
                 }
-            }
-        }
-    }
-}
-
-/// lib.rs:1 can often show up as a coverable line when it's not. This ignores
-/// that line as long as it's not a real source line. This can also affect
-/// the main files for binaries in a project as well.
-fn maybe_ignore_first_line(file: &Path, result: &mut HashMap<PathBuf, LineAnalysis>) {
-    if let Ok(f) = File::open(file) {
-        let read_file = BufReader::new(f);
-        if let Some(Ok(first)) = read_file.lines().next() {
-            if !(first.starts_with("pub") || first.starts_with("fn")) {
-                let file = file.to_path_buf();
-                let line_analysis = result.entry(file).or_default();
-                line_analysis.add_to_ignore([1]);
             }
         }
     }

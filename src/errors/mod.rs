@@ -68,10 +68,14 @@ impl Display for RunError {
             Self::Json(e) => write!(f, "Failed to generate JSON report! Error: {e}"),
             Self::Internal => write!(f, "Tarpaulin experienced an internal error"),
             Self::BelowThreshold(a, e) => {
-                write!(
-                    f,
-                    "Coverage is below the failure threshold {a:.2}% < {e:.2}%"
-                )
+                let actual = format!("{a:.2}");
+                let limit = format!("{e:.2}");
+                f.write_str("Coverage is below the failure threshold ")?;
+                if actual == limit {
+                    write!(f, "{a}% < {e}%")
+                } else {
+                    write!(f, "{actual}% < {limit}%")
+                }
             }
             Self::Engine(s) => write!(f, "Engine error: {s}"),
         }
@@ -100,5 +104,25 @@ impl From<cobertura::Error> for RunError {
 impl From<serde_json::error::Error> for RunError {
     fn from(e: serde_json::error::Error) -> Self {
         RunError::Json(e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Rounding must not hide why coverage fell below the threshold.
+    #[test]
+    fn threshold_display() {
+        for (actual, limit) in [(79.996, 80.0), (80.0, 80.0001)] {
+            let message = RunError::BelowThreshold(actual, limit).to_string();
+            assert!(
+                message.contains(&format!("{actual}% < {limit}%")),
+                "{message}"
+            );
+        }
+
+        let message = RunError::BelowThreshold(79.9, 80.0).to_string();
+        assert!(message.contains("79.90% < 80.00%"));
     }
 }

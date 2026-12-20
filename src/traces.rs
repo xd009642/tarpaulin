@@ -50,6 +50,13 @@ impl Add for CoverageStat {
             (CoverageStat::Branch(ref l), CoverageStat::Branch(ref r)) => {
                 CoverageStat::Branch(l + r)
             }
+            (CoverageStat::Condition(mut left), CoverageStat::Condition(right)) => {
+                left.resize(left.len().max(right.len()), LogicState::default());
+                for (state, other) in left.iter_mut().zip(&right) {
+                    *state = &*state + other;
+                }
+                CoverageStat::Condition(left)
+            }
             t => t.0,
         }
     }
@@ -106,12 +113,6 @@ impl PartialOrd for Trace {
 impl Ord for Trace {
     fn cmp(&self, other: &Trace) -> Ordering {
         self.line.cmp(&other.line)
-    }
-    fn max(self, other: Trace) -> Trace {
-        if self.line > other.line { self } else { other }
-    }
-    fn min(self, other: Trace) -> Trace {
-        if self.line < other.line { self } else { other }
     }
 }
 
@@ -306,7 +307,7 @@ impl TraceMap {
         {
             if let CoverageStat::Line(ref mut x) = trace.stats {
                 trace!("Incrementing hit count for trace");
-                *x += 1;
+                *x = x.saturating_add(1);
             }
         }
     }
@@ -406,6 +407,28 @@ mod tests {
     use super::*;
     use std::path::Path;
 
+    /// Each condition retains both outcomes seen across runs, in either merge order.
+    #[test]
+    fn merge_condition_outcomes() {
+        let yes = LogicState {
+            been_true: true,
+            been_false: false,
+        };
+        let no = LogicState {
+            been_true: false,
+            been_false: true,
+        };
+        let both = LogicState {
+            been_true: true,
+            been_false: true,
+        };
+        let first = CoverageStat::Condition(vec![yes, no]);
+        let second = CoverageStat::Condition(vec![no, no, yes]);
+        let expected = CoverageStat::Condition(vec![both, no, yes]);
+        assert_eq!(first.clone() + second.clone(), expected);
+        assert_eq!(second + first, expected);
+    }
+
     #[test]
     #[allow(clippy::many_single_char_names)]
     fn stat_addition() {
@@ -445,6 +468,21 @@ mod tests {
         assert_eq!(&t + &n, t);
         assert_eq!(&n + &f, f);
         assert_eq!(&n + &n, n);
+    }
+
+    /// A line stays covered when another hit arrives at the maximum count.
+    #[test]
+    fn increment_hit_saturates() {
+        let mut map = TraceMap::new();
+        let mut trace = Trace::new(1, HashSet::from([0x10]), 1);
+        trace.stats = CoverageStat::Line(u64::MAX - 1);
+        map.add_trace(Path::new("file.rs"), trace);
+
+        for _ in 0..2 {
+            map.increment_hit(0x10);
+            let trace = map.get_trace(0x10).expect("trace at 0x10");
+            assert_eq!(trace.stats, CoverageStat::Line(u64::MAX));
+        }
     }
 
     #[test]

@@ -36,8 +36,8 @@ Arguments:
   [ARGS]...  Arguments to be passed to the test executables can be used to filter or skip certain tests
 
 Options:
-      --print-rust-flags           Print the RUSTFLAGS options that tarpaulin will compile your program with and exit
-      --print-rustdoc-flags        Print the RUSTDOCFLAGS options that tarpaulin will compile any doctests with and exit
+      --print-rust-flags           Print the CARGO_ENCODED_RUSTFLAGS options that tarpaulin will compile your program with and exit
+      --print-rustdoc-flags        Print the CARGO_ENCODED_RUSTDOCFLAGS options that tarpaulin will compile any doctests with and exit
       --color <WHEN>               Coloring: auto, always, never [possible values: Auto, Always, Never]
       --debug                      Show debug output - this is used for diagnosing issues with tarpaulin
   -v, --verbose                    Show extra output
@@ -61,7 +61,7 @@ Options:
       --profile <NAME>             Build artifacts with the specified profile
       --ignore-tests               Ignore lines of test functions when collecting coverage (default)
       --no-dead-code               Stops tarpaulin from building projects with -Clink-dead-code
-      --instrument-all            Instrument all dependencies as well as project crates (LLVM only)
+      --instrument-all             Instrument all dependencies as well as project crates (LLVM only)
       --include-tests              Include lines of test functions when collecting coverage
       --ignore-panics              Ignore panic macros in tests
       --count                      Counts the number of hits during coverage
@@ -99,7 +99,7 @@ Options:
       --rustflags <FLAGS>          Rustflags to add when building project (can also be set via RUSTFLAGS env var)
       --objects [<objects>...]     Other object files to load which contain information for llvm coverage - must have been compiled with llvm coverage instrumentation (ignored for ptrace)
   -Z [<FEATURES>...]               List of unstable nightly only flags
-  -o, --out [<FMT>...]             Output format of coverage report [possible values: Json, Stdout, Xml, Html, Lcov]
+  -o, --out [<FMT>...]             Output format of coverage report [possible values: Json, Stdout, Xml, Html, Lcov, Markdown]
       --engine <ENGINE>            Coverage tracing backend to use [possible values: Auto, Ptrace, Llvm]
       --output-dir <PATH>          Specify a custom directory to write report files
       --command <CMD>              cargo subcommand to run. So far only test and build are supported [possible values: Test, Build]
@@ -121,19 +121,17 @@ caused by SIGSTOP, SIGSEGV or SIGILL to the test binary.
 
 ### Nuances with LLVM Coverage
 
-Despite generally being far more accurate there are some nuances with the LLVM
-coverage instrumentation.
+Use `cargo tarpaulin --engine llvm --no-fail-fast` to include coverage from
+test binaries with failing tests. Tarpaulin writes the report and still exits
+with a non-zero status if any tests failed.
 
-1. If a test has a non-zero exit code coverage data isn't returned
-2. Some areas of thread unsafety
-3. Unable to handle fork and similar syscalls (one process will overwrite another's
-profraw file)
+LLVM coverage depends on the process writing a usable `.profraw` file. If the
+process aborts or a signal kills it before it writes the profile, coverage
+from that process is lost. This can also affect `should_panic` doctests.
 
-In these cases coverage results may differ a lot between ptrace and llvm and llvm
-coverage may be a worse choice. Things like doc tests with the `should_panic`
-attribute or `--no-fail-fast` won't report any coverage because of non-zero
-exit codes and if you use these and want coverage data from them you should
-avoid the llvm coverage backend.
+Thread safety issues can also affect LLVM coverage. With `fork` and similar
+system calls, one process can overwrite another's profile. Consider the
+ptrace engine if you encounter these issues.
 
 ## Features
 

@@ -1,3 +1,3 @@
 [build]
-rustflags = ["-C", "target-cpu=native"]
-rustdocflags = ["--cfg", "boop"]
+rustflags = ["-C", "target-cpu=native", '--cfg=mode="a b"']
+rustdocflags = ["--cfg", "boop", '--cfg=doc_mode="a b"']

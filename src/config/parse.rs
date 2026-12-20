@@ -2,12 +2,14 @@ use crate::config::types::*;
 use crate::path_utils::fix_unc_path;
 #[cfg(feature = "coveralls")]
 use coveralls_api::CiService;
+use serde::Deserialize;
 use serde::de::{self, Deserializer};
 use std::env;
 use std::fmt;
 use std::fs::create_dir_all;
 use std::path::PathBuf;
 use std::str::FromStr;
+use std::time::Duration;
 use tracing::error;
 
 pub(super) fn globs_from_excluded(strs: &[String]) -> Vec<glob::Pattern> {
@@ -75,6 +77,38 @@ pub(super) fn canonicalize_path(mut path: PathBuf) -> PathBuf {
     path
 }
 
+// Config serialises durations as { secs, nanos } but also accepts seconds and strings like "10m".
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "seconds, a duration string or a table with secs and nanos"
+)]
+enum DurationInput {
+    Seconds(u64),
+    Human(humantime_serde::Serde<Duration>),
+    Structured(Duration),
+}
+
+impl From<DurationInput> for Duration {
+    fn from(input: DurationInput) -> Self {
+        match input {
+            DurationInput::Seconds(seconds) => Duration::from_secs(seconds),
+            DurationInput::Human(value) => value.into_inner(),
+            DurationInput::Structured(duration) => duration,
+        }
+    }
+}
+
+pub(super) fn deserialize_duration<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+    DurationInput::deserialize(d).map(Duration::from)
+}
+
+pub(super) fn deserialize_optional_duration<'de, D: Deserializer<'de>>(
+    d: D,
+) -> Result<Option<Duration>, D::Error> {
+    Ok(Option::<DurationInput>::deserialize(d)?.map(Duration::from))
+}
+
 #[cfg(feature = "coveralls")]
 pub fn deserialize_ci_server<'de, D>(d: D) -> Result<Option<CiService>, D::Error>
 where
@@ -87,6 +121,10 @@ where
 
         fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
             formatter.write_str("A string containing the ci-service name")
+        }
+
+        fn visit_unit<E>(self) -> Result<Self::Value, E> {
+            Ok(None)
         }
 
         fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>

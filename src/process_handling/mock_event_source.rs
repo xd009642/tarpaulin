@@ -1,7 +1,7 @@
-use crate::Config;
 use crate::RunError;
 use crate::process_handling::event_source::*;
 use crate::statemachine::TestState;
+use crate::{Config, LineAnalysis, TraceMap};
 use libc::c_long;
 use nix::sys::signal::Signal;
 use nix::sys::wait::{WaitPidFlag, WaitStatus};
@@ -9,10 +9,12 @@ use nix::unistd::Pid;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 /// One logical step in a thread's execution.
 /// Each Step produces a WaitStatus once the thread is continued/stepped to it.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 #[allow(dead_code)]
 pub enum ThreadStep {
     /// Nothing happens in this step (can also use this before the TID has started)
@@ -28,13 +30,13 @@ pub enum ThreadStep {
     /// Thread clones a new thread with given child pid
     Clone(Pid),
     /// Thread execs a new process (follow-exec scenario)
-    Exec(Pid),
+    Exec(ExecImage, u64),
     /// Thread has forked a child process
     Fork(Pid),
 }
 
 /// Describes one thread's complete execution sequence.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct ThreadScenario {
     pub pid: Pid,
     pub steps: VecDeque<ThreadStep>,
@@ -67,7 +69,7 @@ impl ThreadScenario {
 pub struct MockBuilder {
     processes: Vec<(ThreadScenario, Option<Pid> /* parent */)>,
     current_pid: Option<Pid>,
-    // address -> original byte, shared across all pids (same binary image)
+    // Initial image before any fork or exec.
     image: HashMap<u64, c_long>,
 }
 
@@ -128,6 +130,11 @@ impl MockBuilder {
         self
     }
 
+    pub fn exec(mut self, image: ExecImage, offset: u64) -> Self {
+        self.push_step(ThreadStep::Exec(image, offset));
+        self
+    }
+
     pub fn delay(self) -> Self {
         self.noop()
     }
@@ -177,10 +184,34 @@ struct ProcessState {
     state: PidState,
     parent: Option<Pid>,
     instruction_pointer: u64,
+    exec_image: Option<ExecImage>,
+    offset: u64,
+    memory: Rc<RefCell<HashMap<u64, c_long>>>,
     /// Steps that have fired but not yet drained by next_events
     pending_wait: Option<WaitStatus>,
     /// Event data returned by ptrace for fork/clone/exec events.
     pending_event_data: Option<c_long>,
+}
+
+impl ProcessState {
+    fn new(
+        scenario: ThreadScenario,
+        state: PidState,
+        parent: Option<Pid>,
+        memory: Rc<RefCell<HashMap<u64, c_long>>>,
+    ) -> Self {
+        Self {
+            scenario,
+            state,
+            parent,
+            instruction_pointer: 0,
+            exec_image: None,
+            offset: 0,
+            memory,
+            pending_wait: None,
+            pending_event_data: None,
+        }
+    }
 }
 
 /// A fully in-process mock implementation of `EventSource`.
@@ -197,9 +228,65 @@ struct MockInner {
     processes: HashMap<Pid, ProcessState>,
     /// Ordered so tests can assert on what the tracer did
     action_log: Vec<TraceAction>,
-    image: HashMap<u64, c_long>,
-    /// breakpoint addr -> original word before the trap instruction was written
-    breakpoints: HashMap<u64, c_long>,
+    children: HashMap<Pid, (Pid, Spawn)>,
+}
+
+#[derive(Debug, Copy, Clone)]
+enum Spawn {
+    Fork,
+    Thread,
+}
+
+impl ThreadStep {
+    fn spawn(&self) -> Option<(Pid, Spawn)> {
+        match *self {
+            Self::Fork(child) => Some((child, Spawn::Fork)),
+            Self::Clone(child) => Some((child, Spawn::Thread)),
+            _ => None,
+        }
+    }
+}
+
+impl MockInner {
+    // A child can stop before the parent reports its creation. Inherit the
+    // image on the first event from either side, before the child can exec.
+    fn observe(&mut self, pid: Pid) {
+        let Some((parent, spawn)) = self.children.remove(&pid) else {
+            return;
+        };
+        let parent = &self.processes[&parent];
+        let offset = parent.offset;
+        let memory = match spawn {
+            Spawn::Fork => Rc::new(RefCell::new(parent.memory.borrow().clone())),
+            Spawn::Thread => parent.memory.clone(),
+        };
+        let child = self
+            .processes
+            .get_mut(&pid)
+            .expect("missing child scenario");
+        child.memory = memory;
+        child.offset = offset;
+    }
+
+    fn advance(&mut self, pid: Pid) {
+        let step = self
+            .processes
+            .get_mut(&pid)
+            .expect("missing scenario")
+            .scenario
+            .steps
+            .pop_front()
+            .unwrap_or(ThreadStep::Exit(0));
+        if matches!(step, ThreadStep::None) {
+            return;
+        }
+        self.observe(pid);
+        if let Some((child, _)) = step.spawn() {
+            self.observe(child);
+        }
+        let proc = self.processes.get_mut(&pid).expect("missing scenario");
+        MockEventSource::apply_state(pid, step, proc);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -241,33 +328,40 @@ impl MockEventSource {
 
     fn from_builder(builder: MockBuilder) -> Self {
         let mut processes = HashMap::new();
+        let memory = Rc::new(RefCell::new(builder.image));
+        let mut children = HashMap::new();
         for (scenario, parent) in builder.processes {
             let pid = scenario.pid;
-            let state = match scenario.steps.get(0) {
+            for (child, spawn) in scenario.steps.iter().filter_map(ThreadStep::spawn) {
+                assert!(
+                    children.insert(child, (pid, spawn)).is_none(),
+                    "duplicate child {child}"
+                );
+            }
+            let state = match scenario.steps.front() {
                 Some(&ThreadStep::None) => PidState::NotCreatedYet,
                 Some(_) => PidState::Stopped,
                 None => panic!("Scenario empty!"),
             };
             processes.insert(
                 pid,
-                ProcessState {
-                    scenario,
-                    state,
-                    parent,
-                    instruction_pointer: 0,
-                    pending_wait: None,
-                    pending_event_data: None,
-                },
+                ProcessState::new(scenario, state, parent, memory.clone()),
             );
         }
         MockEventSource {
             inner: RefCell::new(MockInner {
                 processes,
                 action_log: Vec::new(),
-                image: builder.image,
-                breakpoints: HashMap::new(),
+                children,
             }),
         }
+    }
+
+    fn memory_for(map: &TraceMap, offset: u64) -> HashMap<u64, c_long> {
+        map.all_traces()
+            .flat_map(|trace| &trace.address)
+            .map(|addr| (crate::breakpoint::align_address(addr + offset), 0))
+            .collect()
     }
 
     fn apply_state(pid: Pid, step: ThreadStep, proc: &mut ProcessState) {
@@ -300,9 +394,16 @@ impl MockEventSource {
                     nix::libc::PTRACE_EVENT_CLONE as i32,
                 ));
             }
-            ThreadStep::Exec(new_pid) => {
+            ThreadStep::Exec(image, offset) => {
+                let memory = match &image {
+                    ExecImage::Project(map) => Self::memory_for(map, offset),
+                    _ => HashMap::new(),
+                };
+                proc.memory = Rc::new(RefCell::new(memory));
+                proc.exec_image = Some(image);
+                proc.offset = offset;
                 proc.state = PidState::Stopped;
-                proc.pending_event_data = Some(new_pid.as_raw().into());
+                proc.pending_event_data = Some(pid.as_raw().into());
                 proc.pending_wait = Some(WaitStatus::PtraceEvent(
                     pid,
                     Signal::SIGTRAP,
@@ -317,43 +418,6 @@ impl MockEventSource {
                     Signal::SIGTRAP,
                     nix::libc::PTRACE_EVENT_FORK,
                 ));
-            }
-        }
-    }
-
-    /// Advance a running process: pop its next step and park a WaitStatus.
-    fn advance_process(proc: &mut ProcessState) {
-        println!("Advancing(pid={})", proc.scenario.pid);
-        let Some(step) = proc.scenario.steps.pop_front() else {
-            proc.state = PidState::Dead;
-            proc.pending_wait = Some(WaitStatus::Exited(proc.scenario.pid, 0));
-            return;
-        };
-        let pid = proc.scenario.pid;
-        Self::apply_state(pid, step, proc);
-    }
-
-    fn advance_dormant_stages(&self) {
-        let mut inner = self.inner.borrow_mut();
-
-        for state in inner.processes.values_mut() {
-            if state.pending_wait.is_none() && state.state == PidState::NotCreatedYet {
-                let value = state.scenario.steps.pop_front();
-                println!("Popping off dormant value: {:?}", value);
-                if !matches!(value, Some(ThreadStep::None)) {
-                    println!("Dormant returns");
-                    Self::apply_state(state.scenario.pid, value.unwrap(), state);
-                }
-            }
-        }
-    }
-
-    fn advance_running_processes(&self) {
-        let mut inner = self.inner.borrow_mut();
-
-        for state in inner.processes.values_mut() {
-            if state.pending_wait.is_none() && state.state == PidState::Running {
-                Self::advance_process(state);
             }
         }
     }
@@ -376,22 +440,6 @@ impl MockEventSource {
             })
             .count()
     }
-
-    /// Test helper: is there any pid still stopped with a dangling INT3 written?
-    /// A dangling breakpoint = INT3 is in the image but no pending step to restore it.
-    #[allow(dead_code)]
-    pub fn has_dangling_breakpoints(&self) -> bool {
-        let inner = self.inner.borrow();
-        inner.breakpoints.keys().any(|addr| {
-            // If the breakpoint is still in the active set and all pids are dead/running,
-            // something failed to restore it before continuing.
-            inner
-                .processes
-                .values()
-                .all(|p| p.state != PidState::Stopped)
-                && inner.image.get(addr).copied().unwrap_or(0) & 0xff == 0xcc
-        })
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -403,8 +451,22 @@ impl EventSource for MockEventSource {
         Ok(())
     }
 
-    fn get_offset(&self, _pid: Pid, _config: &Config) -> u64 {
-        0 // no ASLR in tests
+    fn exec_image(
+        &self,
+        pid: Pid,
+        _analysis: &HashMap<PathBuf, LineAnalysis>,
+        _config: &Config,
+    ) -> ExecImage {
+        self.inner
+            .borrow_mut()
+            .processes
+            .get_mut(&pid)
+            .and_then(|proc| proc.exec_image.take())
+            .unwrap_or(ExecImage::Unavailable)
+    }
+
+    fn get_offset(&self, pid: Pid, _config: &Config) -> u64 {
+        self.inner.borrow().processes[&pid].offset
     }
 
     fn trace_children(&self, _pid: Pid) -> nix::Result<()> {
@@ -428,12 +490,20 @@ impl EventSource for MockEventSource {
 
     fn next_events(&self, wait_queue: &mut Vec<WaitStatus>) -> Result<Option<TestState>, RunError> {
         println!("{}", self);
-        self.advance_dormant_stages();
-        self.advance_running_processes();
-
-        let mut result = None;
-
         let mut inner = self.inner.borrow_mut();
+        let ready: Vec<_> = inner
+            .processes
+            .iter()
+            .filter(|(_, proc)| {
+                proc.pending_wait.is_none()
+                    && matches!(proc.state, PidState::NotCreatedYet | PidState::Running)
+            })
+            .map(|(&pid, _)| pid)
+            .collect();
+        for pid in ready {
+            inner.advance(pid);
+        }
+        let mut result = None;
         for proc in inner.processes.values_mut() {
             if let Some(status) = proc.pending_wait.take() {
                 if !matches!(status, WaitStatus::StillAlive) {
@@ -449,10 +519,10 @@ impl EventSource for MockEventSource {
     fn get_event_data(&self, pid: Pid) -> nix::Result<c_long> {
         println!("Get event data(pid={})", pid);
         self.inner
-            .borrow_mut()
+            .borrow()
             .processes
-            .get_mut(&pid)
-            .and_then(|p| p.pending_event_data.take())
+            .get(&pid)
+            .and_then(|p| p.pending_event_data)
             .ok_or(nix::errno::Errno::EINVAL)
     }
 
@@ -464,7 +534,7 @@ impl EventSource for MockEventSource {
         if let Some(proc) = inner.processes.get_mut(&pid) {
             if proc.state == PidState::Stopped {
                 proc.state = PidState::Running;
-                MockEventSource::advance_process(proc);
+                inner.advance(pid);
             }
         }
 
@@ -480,7 +550,7 @@ impl EventSource for MockEventSource {
                 proc.state = PidState::Running;
                 // A single_step immediately queues a Step event on the next advance
                 proc.scenario.steps.push_front(ThreadStep::Step);
-                MockEventSource::advance_process(proc);
+                inner.advance(pid);
             } else {
                 panic!("Cannot step a process that isn't stopped");
             }
@@ -531,23 +601,7 @@ impl EventSource for MockEventSource {
         inner
             .action_log
             .push(TraceAction::WriteAddress(pid, addr, data));
-        // Track whether this is setting or clearing a breakpoint.
-        let data_bits = data as u64;
-        let is_breakpoint_write = (0..=(64 - crate::breakpoint::BREAKPOINT_INSTRUCTION_SIZE * 8))
-            .step_by(crate::breakpoint::BREAKPOINT_INSTRUCTION_SIZE as usize * 8)
-            .any(|shift| {
-                ((data_bits >> shift) & crate::breakpoint::BREAKPOINT_MASK)
-                    == crate::breakpoint::BREAKPOINT_INSTRUCTION
-            });
-        if is_breakpoint_write {
-            // Placing a trap instruction: save original if we haven't already
-            let original = inner.image.get(&addr).copied().unwrap_or(data);
-            inner.breakpoints.insert(addr, original);
-        } else {
-            // Restoring original instruction bytes
-            inner.breakpoints.remove(&addr);
-        }
-        inner.image.insert(addr, data);
+        inner.processes[&pid].memory.borrow_mut().insert(addr, data);
         Ok(())
     }
 
@@ -555,8 +609,9 @@ impl EventSource for MockEventSource {
         println!("Read address(pid={}), {}", pid, addr);
         let mut inner = self.inner.borrow_mut();
         inner.action_log.push(TraceAction::ReadAddress(pid, addr));
-        inner
-            .image
+        inner.processes[&pid]
+            .memory
+            .borrow()
             .get(&addr)
             .copied()
             .map(Ok)
@@ -605,6 +660,45 @@ mod tests {
         panic!("Test didn't end in 100 steps. Unexpectedly long simulation");
     }
 
+    /// A clone shares the current image while a fork inherits a snapshot, even after exec.
+    #[test]
+    fn children_inherit_the_exec_image() {
+        let parent = Pid::from_raw(100);
+        let child = Pid::from_raw(101);
+        let config = Config::with_manifest("Cargo.toml".into());
+        for shared in [true, false] {
+            let mut map = TraceMap::new();
+            map.add_trace(Path::new("src/app.rs"), Trace::new(1, [8].into(), 1));
+            let builder = MockEventSource::build()
+                .process(100)
+                .exec(ExecImage::Project(map), 4096);
+            let builder = if shared {
+                builder.clone_child(101)
+            } else {
+                builder.fork_child(101)
+            };
+            let source = builder
+                .process(101)
+                .parent(100)
+                .delay()
+                .signal(Signal::SIGSTOP)
+                .finish();
+
+            source.continue_pid(parent, None).expect("run to exec");
+            source.next_events(&mut Vec::new()).expect("wait for exec");
+            source.write_address(parent, 4104, 42).expect("patch image");
+            source.continue_pid(parent, None).expect("spawn child");
+            source.next_events(&mut Vec::new()).expect("wait for child");
+            assert_eq!(source.read_address(child, 4104), Ok(42));
+            assert_eq!(source.get_offset(child, &config), 4096);
+            source.write_address(child, 4104, 7).expect("patch child");
+            assert_eq!(
+                source.read_address(parent, 4104),
+                Ok(if shared { 7 } else { 42 })
+            );
+        }
+    }
+
     #[test]
     fn breakpoint_stop_reports_arch_specific_program_counter() {
         let source = MockEventSource::build()
@@ -645,7 +739,7 @@ mod tests {
 
         let test_handle = TestHandle::Id(Pid::from_raw(100));
         let analysis = HashMap::new();
-        let config = Config::default();
+        let config = Config::with_manifest("Cargo.toml".into());
         let (mut test_state, mut linux_data) =
             create_state_machine(test_handle, &mut tracemap, &analysis, &config, &None);
 

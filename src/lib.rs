@@ -91,7 +91,7 @@ pub fn trace(configs: &[Config]) -> Result<(TraceMap, i32), RunError> {
     let mut ret = 0;
     let mut fail_fast_ret = 0;
     let mut tarpaulin_result = Ok(());
-    let mut bad_threshold = Ok(());
+    let mut threshold_error = None;
 
     for config in configs.iter() {
         if config.name == "report" {
@@ -112,9 +112,11 @@ pub fn trace(configs: &[Config]) -> Result<(TraceMap, i32), RunError> {
                 } else {
                     ret |= r;
                 }
-                if configs.len() > 1 {
-                    // Otherwise threshold is a global one and we'll let the caller handle it
-                    bad_threshold = check_fail_threshold(&t, config);
+                // A single configuration's threshold is checked when reporting.
+                if configs.len() > 1
+                    && let Err(error) = check_fail_threshold(&t, config)
+                {
+                    threshold_error = Some(error);
                 }
                 tracemap.merge(&t);
             }
@@ -127,11 +129,10 @@ pub fn trace(configs: &[Config]) -> Result<(TraceMap, i32), RunError> {
 
     tracemap.dedup();
 
-    // It's OK that bad_threshold, tarpaulin_result may be overwritten in a loop
-    if let Err(bad_limit) = bad_threshold {
-        // Failure threshold probably more important than reporting failing
-        let _ = report_tracemap(configs, tracemap);
-        Err(bad_limit)
+    if let Some(error) = threshold_error {
+        // Still generate the report, preserving the threshold failure if reporting fails.
+        let _ = report_project(configs, tracemap);
+        Err(error)
     } else if ret == 0 {
         tarpaulin_result.map(|_| (tracemap, fail_fast_ret))
     } else {
@@ -196,8 +197,8 @@ pub fn run(configs: &[Config]) -> Result<(), RunError> {
             );
         }
     }
-    let (tracemap, ret) = collect_tracemap(configs)?;
-    report_tracemap(configs, tracemap)?;
+    let (tracemap, ret) = trace(configs)?;
+    report_project(configs, tracemap)?;
     if ret != 0 {
         // So we had a test fail in a way where we still want to report coverage so since we've now
         // done that we can return the test failed error.
@@ -207,16 +208,14 @@ pub fn run(configs: &[Config]) -> Result<(), RunError> {
     }
 }
 
-fn collect_tracemap(configs: &[Config]) -> Result<(TraceMap, i32), RunError> {
-    let (mut tracemap, ret) = trace(configs)?;
-    if !configs.is_empty() {
+fn report_project(configs: &[Config], mut tracemap: TraceMap) -> Result<(), RunError> {
+    if let Some(config) = configs.first() {
         // Assumption: all configs are for the same project
-        for dir in get_source_walker(&configs[0]) {
-            tracemap.add_file(dir.path());
+        for file in get_source_walker(config) {
+            tracemap.add_file(file.path());
         }
     }
-
-    Ok((tracemap, ret))
+    report_tracemap(configs, tracemap)
 }
 
 pub fn report_tracemap(configs: &[Config], mut tracemap: TraceMap) -> Result<(), RunError> {
@@ -299,7 +298,9 @@ pub fn launch_tarpaulin(
                     res.1
                 };
             }
-            if config.run_ignored {
+            // Rustdoc selects the examples when it builds the doctest binaries.
+            // Passing --ignored to them would just rerun the same examples.
+            if config.run_ignored && exe.run_type() != Some(RunType::Doctests) {
                 let coverage = get_test_coverage(
                     exe,
                     &other_bins,

@@ -2,9 +2,8 @@ use crate::TestHandle;
 use crate::breakpoint::*;
 use crate::config::Config;
 use crate::errors::RunError;
-use crate::generate_tracemap;
-use crate::process_handling::event_source::EventSource;
 use crate::process_handling::event_source::PtraceEventSource;
+use crate::process_handling::event_source::{EventSource, ExecImage};
 use crate::source_analysis::LineAnalysis;
 use crate::statemachine::*;
 use nix::Error as NixErr;
@@ -12,7 +11,6 @@ use nix::errno::Errno;
 use nix::sys::signal::Signal;
 use nix::sys::wait::*;
 use nix::unistd::Pid;
-use procfs::process::*;
 use std::collections::{HashMap, HashSet};
 use std::ops::RangeBounds;
 use std::path::PathBuf;
@@ -26,6 +24,8 @@ pub struct LinuxData<'a> {
     /// Pending action queue, this is for actions where we need to wait one cycle before we can
     /// apply them :sobs:
     pending_actions: Vec<TracerAction<ProcessInfo>>,
+    /// Each thread can be stepping over one disabled breakpoint at a time.
+    pending_steps: HashMap<Pid, Breakpoint>,
     /// Parent pid of the test
     parent: Pid,
     /// Current Pid to process
@@ -179,7 +179,6 @@ impl<'a> StateData for LinuxData<'a> {
 
     fn stop(&mut self) -> Result<TestState, RunError> {
         let mut actions = Vec::new();
-        let mut pcs = HashMap::new();
         let mut result = Ok(TestState::wait_state());
         let pending = self.wait_queue.clone();
         let pending_action_len = self.pending_actions.len();
@@ -197,8 +196,27 @@ impl<'a> StateData for LinuxData<'a> {
                     Some(tm) => tm,
                     None => self.traces,
                 };
-                let event = TraceEvent::new_from_wait(status, offset, traces);
+                let event =
+                    TraceEvent::new_from_wait(status, offset, traces, self.event_source.as_ref());
                 log.push_trace(event);
+            }
+            let step = status.pid().and_then(|pid| self.pending_steps.remove(&pid));
+            if let Some(bp) = &step
+                && self.config.count
+            {
+                use nix::libc::{PTRACE_EVENT_CLONE, PTRACE_EVENT_FORK, PTRACE_EVENT_VFORK};
+
+                // Signals and fork events can interrupt a step. Restore the breakpoint
+                // before resuming, but never write into an exited or replaced image.
+                match status {
+                    WaitStatus::Stopped(pid, _)
+                    | WaitStatus::PtraceEvent(
+                        pid,
+                        _,
+                        PTRACE_EVENT_CLONE | PTRACE_EVENT_FORK | PTRACE_EVENT_VFORK,
+                    ) => bp.enable(*pid)?,
+                    _ => {}
+                }
             }
             let state = match status {
                 WaitStatus::PtraceEvent(c, s, e) => match self.handle_ptrace_event(*c, *s, *e) {
@@ -207,9 +225,14 @@ impl<'a> StateData for LinuxData<'a> {
                         "Error occurred when handling ptrace event: {e}"
                     ))),
                 },
+                // A step stops at the next instruction (possibly a branch target).
+                // Only a fresh breakpoint trap uses BREAKPOINT_PC_OFFSET.
+                WaitStatus::Stopped(c, Signal::SIGTRAP) if step.is_some() => {
+                    Ok((TestState::wait_state(), TracerAction::Continue(c.into())))
+                }
                 WaitStatus::Stopped(c, Signal::SIGTRAP) => {
                     self.current = *c;
-                    match self.collect_coverage_data(&mut pcs) {
+                    match self.collect_coverage_data() {
                         Ok(s) => Ok(s),
                         Err(e) => Err(RunError::TestRuntime(format!(
                             "Error when collecting coverage: {e}"
@@ -258,9 +281,6 @@ impl<'a> StateData for LinuxData<'a> {
                 WaitStatus::Exited(child, ec) => {
                     let mut parent = Pid::from_raw(0);
                     if let Some(proc) = self.get_traced_process_mut(*child) {
-                        for ref mut value in proc.breakpoints.values_mut() {
-                            value.thread_killed(*child);
-                        }
                         parent = proc.parent;
                     }
                     if &parent == child {
@@ -378,6 +398,7 @@ impl<'a> LinuxData<'a> {
         LinuxData {
             wait_queue: Vec::new(),
             pending_actions: Vec::new(),
+            pending_steps: HashMap::new(),
             processes: HashMap::new(),
             current: Pid::from_raw(0),
             parent: Pid::from_raw(0),
@@ -415,17 +436,7 @@ impl<'a> LinuxData<'a> {
         self.processes.get_mut(&parent)
     }
 
-    fn get_active_trace_map_mut(&mut self, pid: Pid) -> Option<&mut TraceMap> {
-        let parent = self.get_parent(pid)?;
-        let process = self.processes.get_mut(&parent)?;
-        if process.traces.is_some() {
-            process.traces.as_mut()
-        } else {
-            Some(self.traces)
-        }
-    }
-
-    fn get_active_trace_map(&mut self, pid: Pid) -> Option<&TraceMap> {
+    fn get_active_trace_map(&self, pid: Pid) -> Option<&TraceMap> {
         let parent = self.get_parent(pid)?;
         let process = self.processes.get(&parent)?;
         Some(process.traces.as_ref().unwrap_or(self.traces))
@@ -447,19 +458,18 @@ impl<'a> LinuxData<'a> {
             "Initialising process: {}, address offset: 0x{:x}",
             pid, offset
         );
+        // ptrace transfers whole words, but each breakpoint patches only its
+        // own instruction. Only an exact PC match makes attribution ambiguous.
         let mut clashes = HashSet::new();
         for trace in traces.all_traces() {
-            for addr in &trace.address {
-                if clashes.contains(&align_address(*addr)) {
-                    trace!(
-                        "Skipping {} as it clashes with previously disabled breakpoints",
-                        addr
-                    );
+            for &addr in &trace.address {
+                let pc = addr + offset;
+                if clashes.contains(&pc) {
                     continue;
                 }
-                match Breakpoint::new(pid, *addr + offset, self.event_source.clone()) {
+                match Breakpoint::new(pid, pc, self.event_source.clone()) {
                     Ok(bp) => {
-                        let _ = breakpoints.insert(*addr + offset, bp);
+                        breakpoints.insert(pc, bp);
                     }
                     Err(Errno::EIO) => {
                         return Err(RunError::TestRuntime(
@@ -469,21 +479,12 @@ impl<'a> LinuxData<'a> {
                     }
                     Err(NixErr::UnknownErrno) => {
                         debug!("Instrumentation address clash, ignoring 0x{:x}", addr);
-                        // Now to avoid weird false positives lets get rid of the other breakpoint
-                        // at this address.
-                        let aligned = align_address(*addr);
-                        clashes.insert(aligned);
-                        breakpoints.retain(|address, breakpoint| {
-                            if align_address(*address - offset) == aligned {
-                                trace!("Disabling clashing breakpoint");
-                                if let Err(e) = breakpoint.disable(pid) {
-                                    error!("Unable to disable breakpoint: {}", e);
-                                }
-                                false
-                            } else {
-                                true
-                            }
-                        });
+                        clashes.insert(pc);
+                        if let Some(breakpoint) = breakpoints.remove(&pc)
+                            && let Err(e) = breakpoint.disable(pid)
+                        {
+                            error!("Unable to disable breakpoint: {}", e);
+                        }
                     }
                     Err(_) => {
                         return Err(RunError::TestRuntime(
@@ -515,36 +516,22 @@ impl<'a> LinuxData<'a> {
         pid: Pid,
     ) -> Result<(TestState, TracerAction<ProcessInfo>), RunError> {
         trace!("Handling process exec");
-        let res = Ok((TestState::wait_state(), TracerAction::Continue(pid.into())));
-
-        if let Ok(proc) = Process::new(pid.into()) {
-            let exe = match proc.exe() {
-                Ok(e) if !e.starts_with(self.config.target_dir()) => {
-                    return Ok((TestState::wait_state(), TracerAction::Detach(pid.into())));
-                }
-                Ok(e) => e,
-                _ => return Ok((TestState::wait_state(), TracerAction::Detach(pid.into()))),
-            };
-            match generate_tracemap(&exe, self.analysis, self.config) {
-                Ok(tm) if !tm.is_empty() => match self.init_process(pid, Some(tm)) {
-                    Ok(tp) => {
-                        self.processes.insert(pid, tp);
-                        Ok((TestState::wait_state(), TracerAction::Continue(pid.into())))
-                    }
-                    Err(e) => {
-                        error!("Failed to init process (attempting continue): {}", e);
-                        res
-                    }
-                },
-                _ => {
-                    trace!("Failed to create trace map for executable, continuing");
-                    res
-                }
+        match self
+            .event_source
+            .exec_image(pid, self.analysis, self.config)
+        {
+            ExecImage::External => {
+                return Ok((TestState::wait_state(), TracerAction::Detach(pid.into())));
             }
-        } else {
-            trace!("Failed to get process info from PID");
-            res
+            ExecImage::Project(map) if !map.is_empty() => match self.init_process(pid, Some(map)) {
+                Ok(process) => {
+                    self.processes.insert(pid, process);
+                }
+                Err(e) => error!("Failed to init process (attempting continue): {e}"),
+            },
+            _ => {}
         }
+        Ok((TestState::wait_state(), TracerAction::Continue(pid.into())))
     }
 
     fn handle_ptrace_event(
@@ -668,53 +655,34 @@ impl<'a> LinuxData<'a> {
         }
     }
 
-    fn collect_coverage_data(
-        &mut self,
-        visited_pcs: &mut HashMap<Pid, HashSet<u64>>,
-    ) -> Result<UpdateContext, RunError> {
-        let mut action = None;
+    fn collect_coverage_data(&mut self) -> Result<UpdateContext, RunError> {
         let current = self.current;
-        let enable = self.config.count;
-        let mut hits_to_increment = HashSet::new();
-        let current_rip = self.event_source.current_instruction_pointer(current);
-        if let Some(process) = self.get_traced_process_mut(current) {
-            let visited = visited_pcs.entry(process.parent).or_default();
-            if let Ok(pc) = current_rip {
-                let pc = (pc as u64).saturating_sub(BREAKPOINT_PC_OFFSET);
-                trace!("Hit address {:#x}", pc);
-                if process.breakpoints.contains_key(&pc) {
-                    let bp = process.breakpoints.get_mut(&pc).unwrap();
-                    let updated = if visited.contains(&pc) {
-                        let _ = bp.jump_to(current);
-                        (true, TracerAction::Continue(current.into()))
-                    } else {
-                        // Don't re-enable if multithreaded as can't yet sort out segfault issue
-                        if let Ok(x) = bp.process(current, enable) {
-                            x
-                        } else {
-                            // So failed to process a breakpoint.. Still continue to avoid
-                            // stalling
-                            (false, TracerAction::Continue(current.into()))
-                        }
-                    };
-                    if updated.0 {
-                        hits_to_increment.insert(pc - process.offset);
-                    }
-                    action = Some(updated.1);
-                }
-            }
-        } else {
+        let resume = (
+            TestState::wait_state(),
+            TracerAction::Continue(current.into()),
+        );
+        let Some(process) = self
+            .get_parent(current)
+            .and_then(|pid| self.processes.get_mut(&pid))
+        else {
             warn!("Failed to find process for pid: {}", current);
-        }
-        if let Some(traces) = self.get_active_trace_map_mut(current) {
-            for addr in &hits_to_increment {
-                traces.increment_hit(*addr);
-            }
-        } else {
-            warn!("Failed to find traces for pid: {}", current);
-        }
-        let action = action.unwrap_or_else(|| TracerAction::Continue(current.into()));
-        Ok((TestState::wait_state(), action))
+            return Ok(resume);
+        };
+        let rip = self.event_source.current_instruction_pointer(current)?;
+        let pc = (rip as u64).saturating_sub(BREAKPOINT_PC_OFFSET);
+        let Some(bp) = process.breakpoints.get(&pc) else {
+            return Ok(resume);
+        };
+        trace!("Hit address {:#x}", pc);
+        bp.prepare_step(current)?;
+        self.pending_steps.insert(current, bp.clone());
+        let addr = pc - process.offset;
+        process
+            .traces
+            .as_mut()
+            .unwrap_or(self.traces)
+            .increment_hit(addr);
+        Ok((TestState::wait_state(), TracerAction::Step(current.into())))
     }
 
     fn handle_signaled(
@@ -782,6 +750,7 @@ mod tests {
         parent_pid: Pid,
         source: MockEventSource,
         tracemap: TraceMap,
+        count: bool,
         max_steps: usize,
     }
 
@@ -797,6 +766,7 @@ mod tests {
                 parent_pid: Pid::from_raw(parent_pid),
                 source,
                 tracemap: TraceMap::new(),
+                count: false,
                 max_steps: 100,
             }
         }
@@ -819,8 +789,9 @@ mod tests {
             source.continue_pid(self.parent_pid, None).unwrap();
 
             let analysis = HashMap::new();
-            let mut config = Config::default();
+            let mut config = Config::with_manifest("Cargo.toml".into());
             config.follow_exec = true;
+            config.count = self.count;
             let test_handle = TestHandle::Id(self.parent_pid);
 
             {
@@ -868,6 +839,184 @@ mod tests {
         fn actions(&self) -> Vec<TraceAction> {
             self.source.action_log()
         }
+    }
+
+    /// A followed exec may map a different source line over a live parent breakpoint.
+    #[test]
+    fn exec_uses_the_new_image_and_offset() {
+        let mut child = TraceMap::new();
+        child.add_trace(Path::new("src/child.rs"), Trace::new(7, [8].into(), 1));
+        let source = MockEventSource::build()
+            .process(100)
+            .signal(Signal::SIGTRAP)
+            .fork_child(101)
+            .delay()
+            .delay()
+            .delay()
+            .delay()
+            .delay()
+            .delay()
+            .breakpoint(4104)
+            .exit(0)
+            .process(101)
+            .parent(100)
+            .delay()
+            .signal(Signal::SIGSTOP)
+            .exec(ExecImage::Project(child), 4096)
+            .breakpoint(4104)
+            .exit(0)
+            .finish();
+
+        let result = LinuxSimulation::new(100, source).with_trace(4104, 5).run();
+        assert_eq!(result.covered_hits(8), 1);
+        assert_eq!(result.covered_hits(4104), 1);
+    }
+
+    /// Unrelated executables detach, but a missing process or empty map allows continuation.
+    #[test]
+    fn exec_without_instrumentation() {
+        for (image, detach) in [
+            (ExecImage::External, true),
+            (ExecImage::Unavailable, false),
+            (ExecImage::Project(TraceMap::new()), false),
+        ] {
+            let source = MockEventSource::build()
+                .process(100)
+                .signal(Signal::SIGTRAP)
+                .fork_child(101)
+                .delay()
+                .delay()
+                .delay()
+                .exit(0)
+                .process(101)
+                .parent(100)
+                .delay()
+                .signal(Signal::SIGSTOP)
+                .exec(image, 0)
+                .exit(0)
+                .finish();
+            let result = LinuxSimulation::new(100, source).run();
+            assert_eq!(
+                result
+                    .actions()
+                    .contains(&TraceAction::DetachChild(Pid::from_raw(101))),
+                detach
+            );
+        }
+    }
+
+    /// Scripted hits fire even when the breakpoint is disabled, so also verify
+    /// that the trap instruction is back before each continue after a step.
+    #[test]
+    fn count_rearms_breakpoint_after_each_step() {
+        let source = MockEventSource::build()
+            .process(100)
+            .signal(Signal::SIGTRAP)
+            .breakpoint(1000)
+            .breakpoint(1000)
+            .breakpoint(1000)
+            .exit(0)
+            .finish();
+        let mut simulation = LinuxSimulation::new(100, source).with_trace(1000, 5);
+        simulation.count = true;
+        let result = simulation.run();
+        assert_eq!(result.covered_hits(1000), 3);
+
+        let mut armed = false;
+        let mut steps = 0;
+        for action in result.actions() {
+            match action {
+                TraceAction::WriteAddress(_, 1000, word) => {
+                    armed = word as u64 & BREAKPOINT_MASK == BREAKPOINT_INSTRUCTION;
+                }
+                TraceAction::SingleStep(_) => {
+                    assert!(!armed, "step must execute the original instruction");
+                    steps += 1;
+                }
+                TraceAction::ContinuePid(_, _) if steps > 0 => {
+                    assert!(armed, "breakpoint disabled after step {steps}");
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(steps, 3);
+    }
+
+    /// The mock leaves the PC at the stepped instruction, as a branch to itself
+    /// would. Subtracting the INT3 offset would falsely credit the previous byte.
+    #[test]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    fn step_trap_does_not_hit_the_previous_breakpoint() {
+        let source = MockEventSource::build()
+            .process(100)
+            .signal(Signal::SIGTRAP)
+            .breakpoint(1001)
+            .exit(0)
+            .with_image_byte(1000, 0xfe_eb_90)
+            .finish();
+        let result = LinuxSimulation::new(100, source)
+            .with_trace(1000, 5)
+            .with_trace(1001, 6)
+            .run();
+        assert_eq!(result.covered_hits(1000), 0);
+        assert_eq!(result.covered_hits(1001), 1);
+        let word = result
+            .source
+            .read_address(Pid::from_raw(100), 1000)
+            .expect("read the breakpoint word after a one-shot hit");
+        assert_eq!(word, 0xfe_eb_cc);
+    }
+
+    /// A shared instruction must not suppress a neighbour in the same ptrace word,
+    /// whether the neighbour is instrumented before or after the clash.
+    #[test]
+    fn shared_address_keeps_neighbour_breakpoint() {
+        let shared = 1000;
+        let neighbour = shared + BREAKPOINT_INSTRUCTION_SIZE;
+        for line in [7, 4] {
+            let source = MockEventSource::build()
+                .process(100)
+                .signal(Signal::SIGTRAP)
+                .breakpoint(neighbour)
+                .exit(0)
+                .finish();
+            let result = LinuxSimulation::new(100, source)
+                .with_trace(shared, 5)
+                .with_trace(shared, 6)
+                .with_trace(neighbour, line)
+                .run();
+
+            assert_eq!(result.covered_hits(neighbour), 1, "line {line}");
+        }
+    }
+
+    /// The mock delivers scripted traps regardless of the image. Check the
+    /// installed instructions before any hit can change them.
+    #[test]
+    fn only_the_unambiguous_instruction_is_patched() {
+        let shared = 1000;
+        let neighbour = shared + BREAKPOINT_INSTRUCTION_SIZE;
+        let source = MockEventSource::build()
+            .process(100)
+            .signal(Signal::SIGTRAP)
+            .exit(0)
+            .with_image_byte(shared, 0x90)
+            .finish();
+        let result = LinuxSimulation::new(100, source)
+            .with_trace(shared, 5)
+            .with_trace(neighbour, 6)
+            .with_trace(shared, 7)
+            .with_trace(shared, 8)
+            .run();
+
+        let word = result
+            .source
+            .read_address(Pid::from_raw(100), shared)
+            .expect("read the instrumented word");
+        assert_eq!(
+            word as u64,
+            0x90 | (BREAKPOINT_INSTRUCTION << (8 * BREAKPOINT_INSTRUCTION_SIZE))
+        );
     }
 
     #[test]

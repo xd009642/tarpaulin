@@ -3,6 +3,67 @@
 From 2019 onwards, all notable changes to tarpaulin will be documented in this
 file.
 
+## [0.39.0] - 2026-12-20
+### Fixed
+- Keep generic function lines with trailing comments or URL strings in coverage
+- Respect `#[cfg_attr(tarpaulin, ignore)]` when including tests in coverage
+- Exclude functions gated by inactive Cargo features from line coverage
+- Keep dependency features separate from local features in `cfg` checks
+- Keep binary targets coverable when the library has a crate-level exclusion
+- Exclude both the module file and its child directory from coverage
+- Resolve nested excluded modules in `main.rs` relative to the crate root
+- Keep functions on the first source line coverable regardless of modifiers or indentation
+- Keep body code on the final line of a multiline function signature coverable
+- Keep calls in struct fields and update expressions coverable
+- Exclude unreachable match arms in multiline call arguments
+- Keep coverage for code before `loop` on the same line
+- Respect coverage exclusions on `if` statements
+- Keep the callee in coverage when function arguments span multiple lines
+- Keep both debug logs when two runs finish in the same second
+- Show more precision when rounding hides a `--fail-under` shortfall
+- Keep coverage for unreadable source files in JSON reports
+- Keep the previous coverage report when saving a new run fails
+- Include functions that share a source line range in LCOV reports
+- Handle non-UTF-8 source paths in LCOV reports
+- Handle non-UTF-8 source paths in Cobertura reports
+- List Cobertura packages in a stable order
+- Report zero coverage in Cobertura when no lines are coverable
+- Show invalid option values when running `cargo-tarpaulin` directly
+- Accept seconds and duration strings for `timeout` and `post-test-delay` in `tarpaulin.toml`
+- Use CLI options when a relative `--config` path is missing
+- Respect an explicit `--timeout` when it matches the default
+- Preserve non-UTF-8 environment values when running LLVM tests
+- Avoid adding an empty library search path when the inherited value is empty
+- Allow direct `cargo-tarpaulin` options inside LLVM coverage runs
+- Read `avoid-cfg-tarpaulin`, `fail-immediately` and `profraw-folder` from `tarpaulin.toml`
+- Calculate each Cobertura package's line rate from its own classes, excluding subpackages
+- Re-arm ptrace breakpoints after single-stepping so `--count` records repeated hits
+- Keep repeated `-L`, `-l`, `--check-cfg` and `-Ctarget-feature` arguments in order for rustc and rustdoc
+- Apply the host target's Cargo `rustflags` when building without `--target`
+- Preserve spaces in individual `rustflags` and `rustdocflags` arguments from Cargo config arrays
+- Preserve spaces in impl self types such as `&'a str`, `&mut T` and `dyn Trait` in function reports
+- Respect `--avoid-cfg-tarpaulin` when analysing `cfg(tarpaulin)` and `cfg(not(tarpaulin))`
+- Keep match guard coverage on the guard line when the pattern is ignored
+- Keep all ptrace breakpoint addresses when folding a multi-line statement into one logical line
+- Keep LLVM coverage from failing test binaries with `--no-fail-fast`
+- Include untraced source files in reports when a config section fails `fail-under`
+- Preserve neighbouring ptrace breakpoints when multiple lines share an instruction address
+- Resolve DWARF 5 source paths for ptrace coverage
+- Treat `unreachable_unchecked()` like `unreachable!()` in coverage analysis
+- Honor `--include-tests` for `#[rstest]` and `#[wasm_bindgen_test]` functions
+- Honor `--follow-exec`, `--fail-immediately`, `--avoid-cfg-tarpaulin` and `--command` with config files
+- Prevent line hit counts from overflowing in `TraceMap::increment_hit`
+- Ignore DWARF line addresses outside the `.text` section
+- Respect Cargo `[env]` values with `force = true` when running tests
+- Preserve `fail-under` failures across configuration sections
+- Fix missing LCOV records after functions with no traced lines
+- Fix coverage exclusions for modules with raw identifiers
+- Fix `--ignored` failures on `should_panic` doctests
+- Fix markdown rendering of paths with linebreak characters present
+- Fix incorrect length calculation in source analysis
+- Handle all types of feature separators in `cfg(feature)`
+- Fixed src/path_utils.rs so a CARGO_HOME resolving to the project root no longer excludes every source file.
+
 ## [0.38.1] 2026-12-07
 ### Changed
 - Revert change that caused Tarpaulin to only build on 1.100.x rust.

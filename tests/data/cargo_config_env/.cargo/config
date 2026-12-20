@@ -2,3 +2,6 @@
 
 [env]
 REQUIRED_VAR = "1"
+DEFAULT_VAR = "default"
+FORCED_VAR = { value = "configured", force = true }
+RUST_TEST_THREADS = { value = "2", force = true }

@@ -33,6 +33,25 @@ mod test_types;
 mod utils;
 mod workspaces;
 
+/// Both invocation forms should identify the bad value for a recognised option.
+#[test]
+fn cli_identifies_invalid_timeout() {
+    for subcommand in [None, Some("tarpaulin")] {
+        let output = Command::new(env!("CARGO_BIN_EXE_cargo-tarpaulin"))
+            .env_remove("__TARPAULIN_COVERAGE_FLAGS")
+            .args(subcommand)
+            .args(["--timeout", "bad-timeout"])
+            .output()
+            .expect("run Tarpaulin with an invalid timeout");
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert!(
+            error.contains("--timeout") && error.contains("bad-timeout"),
+            "{error}"
+        );
+    }
+}
+
 /// A Tarpaulin run inside an instrumented test must preserve the user wrapper
 /// and instrument its own project without chaining back to the outer Tarpaulin.
 #[test]
@@ -65,7 +84,13 @@ fn llvm_cli_preserves_user_wrapper_in_nested_run() {
         r#"
 #[test]
 fn run_nested_coverage() {
-    let status = std::process::Command::new(std::env::var_os("NESTED_TARPAULIN").expect("nested binary"))
+    let binary = std::env::var_os("NESTED_TARPAULIN").expect("nested binary");
+    // Direct CLI options must not be mistaken for a compiler in wrapper mode.
+    let version = std::process::Command::new(&binary)
+        .arg("--version")
+        .output().expect("read nested Tarpaulin version");
+    assert!(version.status.success(), "{version:?}");
+    let status = std::process::Command::new(binary)
         .args(["tarpaulin", "--engine", "llvm", "--no-run", "--offline", "--ignore-config"])
         .current_dir("../nested")
         .status().expect("run nested Tarpaulin");
@@ -555,6 +580,19 @@ fn llvm_sanity_test() {
     check_percentage_with_config("follow_exe", 1.0f64, true, config);
 }
 
+/// LLVM test processes must inherit environment values byte for byte on Unix.
+#[test]
+#[cfg(unix)]
+fn llvm_preserves_non_utf8_environment() {
+    use std::os::unix::ffi::OsStrExt;
+
+    set_env_var("TEST_BYTES", OsStr::from_bytes(b"\xff"));
+    let mut config = Config::default();
+    config.set_engine(TraceEngine::Llvm);
+    config.set_include_tests(true);
+    check_percentage_with_config("non_utf8_env", 1.0, true, config);
+}
+
 /// Explicitly exercises the ptrace engine on platforms where it is available, even if the
 /// platform's default engine is LLVM.
 #[test]
@@ -814,9 +852,16 @@ fn cargo_bin_exe_runtime_env() {
     run_config("cargo_bin_exe_runtime", config);
 }
 
+/// The only test eligible for coverage has `cfg_attr(tarpaulin, ignore)`.
+/// The other two functions are excluded by their cfg attributes in both runs.
 #[test]
 fn tarpaulin_attrs() {
-    check_percentage("tarpaulin_attrs", 0.0f64, true);
+    check_percentage("tarpaulin_attrs", 0.0, false);
+
+    let mut config = Config::default();
+    config.set_include_tests(true);
+    config.run_ignored = true;
+    check_percentage_with_config("tarpaulin_attrs", 1.0, true, config);
 }
 
 #[test]
@@ -887,6 +932,49 @@ fn rustflags_handling() {
     let (_, ret) = launch_tarpaulin(&config, &None).unwrap();
     env::set_current_dir(&restore_dir).unwrap();
     assert_eq!(ret, 0);
+}
+
+/// Cargo selects host rustflags by default and uses build flags as a fallback.
+#[test]
+fn host_rustflags_without_explicit_target() {
+    use cargo_tarpaulin::cargo::{get_cargo_config, rust_flags};
+
+    remove_env_var("RUSTFLAGS");
+    remove_env_var("CARGO_ENCODED_RUSTFLAGS");
+    remove_env_var("CARGO_BUILD_TARGET");
+    remove_env_var("CARGO_BUILD_RUSTFLAGS");
+    let host = host_target();
+    remove_env_var(target_rustflags_env_key(&host));
+    let dir = tempfile::tempdir().expect("create host rustflags project");
+    let manifest = dir.path().join("Cargo.toml");
+    fs::write(
+        &manifest,
+        "[package]\nname = 'host_flags'\nversion = '0.1.0'\n[lib]\npath = 'lib.rs'\n[workspace]\n",
+    )
+    .expect("write manifest");
+    fs::write(dir.path().join("lib.rs"), "").expect("write library");
+    fs::create_dir(dir.path().join(".cargo")).expect("create Cargo config directory");
+    let path = dir.path().join(".cargo/config.toml");
+    let host_flags = format!("[target.{host}]\nrustflags = ['--cfg=from_host']\n");
+    fs::write(&path, &host_flags).expect("write host rustflags");
+
+    let mut config = Config::default();
+    config.set_manifest(manifest);
+    let flags = |config: &Config| rust_flags(config, &get_cargo_config(config));
+    assert!(flags(&config).contains("--cfg=from_host"));
+    config.target = Some(host);
+    assert!(flags(&config).contains("--cfg=from_host"));
+    config.target = Some("wasm32-unknown-unknown".to_owned());
+    assert!(!flags(&config).contains("--cfg=from_host"));
+
+    config.target = None;
+    fs::write(&path, format!("[build]\ntarget = 'wasm32-unknown-unknown'\n{host_flags}"))
+        .expect("configure cross-compilation");
+    assert!(!flags(&config).contains("--cfg=from_host"));
+
+    fs::write(path, "[build]\nrustflags = ['-Clink-arg=example.o']\n")
+        .expect("write build rustflags");
+    assert_eq!(flags(&config).matches("-Clink-arg=example.o").count(), 1);
 }
 
 /// Cargo config can supply multiple linker arguments with the same rustc flag.
@@ -1156,6 +1244,9 @@ fn warning_flags_in_config() {
 
 #[test]
 fn cargo_config_env_section() {
+    set_env_var("DEFAULT_VAR", "inherited");
+    set_env_var("FORCED_VAR", "inherited");
+    set_env_var("RUST_TEST_THREADS", "3");
     check_percentage("cargo_config_env", 1.0f64, true);
 }
 

@@ -1,5 +1,5 @@
 use crate::source_analysis::prelude::*;
-use syn::{punctuated::Pair, punctuated::Punctuated, token::Comma};
+use syn::{punctuated::Punctuated, token::Comma};
 
 impl SourceAnalysis {
     pub(crate) fn process_expr(&mut self, expr: &Expr, ctx: &Context) -> SubResult {
@@ -137,15 +137,20 @@ impl SourceAnalysis {
         for (arm_idx, arm) in mat.arms.iter().enumerate() {
             if self.check_attr_list(&arm.attrs, ctx) {
                 let reachable = self.process_expr(&arm.body, ctx);
+                self.maybe_ignore_inert_match_arm(arm, arm_idx, &mat.arms, ctx);
                 if reachable.is_reachable() {
                     let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                     let span = arm.pat.span();
-                    for line in span.start().line..span.end().line {
-                        analysis.logical_lines.insert(line + 1, span.start().line);
+                    let start = span.start().line;
+                    // The pattern span includes the guard, which can have its
+                    // own coverage even when the pattern is ignored.
+                    if !analysis.should_ignore(start) {
+                        for line in start + 1..=span.end().line {
+                            analysis.logical_lines.insert(line, start);
+                        }
                     }
                     result = result.map(|x| x + reachable).or(Some(reachable));
                 }
-                self.maybe_ignore_inert_match_arm(arm, arm_idx, &mat.arms, ctx);
             } else {
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                 analysis.ignore_tokens(arm);
@@ -215,23 +220,41 @@ impl SourceAnalysis {
     }
 
     fn visit_if(&mut self, if_block: &ExprIf, ctx: &Context) -> SubResult {
-        // an if expression is unreachable iff both its branches are unreachable
+        if !self.check_attr_list(&if_block.attrs, ctx) {
+            self.get_line_analysis(ctx.file.to_path_buf())
+                .ignore_tokens(if_block);
+            return SubResult::Ok;
+        }
+        let condition = self.process_expr(&if_block.cond, ctx);
 
-        let mut reachable = self.process_expr(&if_block.cond, ctx);
-        reachable += self.visit_block(&if_block.then_branch, ctx);
-        if let Some((_, ref else_block)) = if_block.else_branch {
-            reachable += self.process_expr(else_block, ctx);
-        } else {
-            // an empty else branch is reachable
-            reachable += SubResult::Ok;
-        }
-        if reachable.is_unreachable() {
-            let analysis = self.get_line_analysis(ctx.file.to_path_buf());
-            analysis.ignore_tokens(if_block);
-            SubResult::Unreachable
-        } else {
-            reachable
-        }
+        // Ignoring a block or an inline macro can also erase the condition on
+        // the same line, even when a generic function forces it into coverage.
+        let line = if_block.cond.span().end().line;
+        let lines = self.lines.get(ctx.file);
+        let was_ignored = lines.is_some_and(|lines| lines.should_ignore(line));
+        let was_forced = lines.is_some_and(|lines| lines.is_force_covered(line));
+
+        let then_result = self.visit_block(&if_block.then_branch, ctx);
+        let else_result = if_block
+            .else_branch
+            .as_ref()
+            .map_or(SubResult::Ok, |(_, expr)| self.process_expr(expr, ctx));
+
+        // The branches are alternatives. Only the condition always runs.
+        let branches = match (then_result, else_result) {
+            (SubResult::Unreachable, other) | (other, SubResult::Unreachable) => {
+                if other.is_reachable() && !was_ignored {
+                    let analysis = self.get_line_analysis(ctx.file.to_path_buf());
+                    analysis.ignore.remove(&Lines::Line(line));
+                    if was_forced {
+                        analysis.cover.insert(line);
+                    }
+                }
+                other
+            }
+            _ => then_result + else_result,
+        };
+        condition + branches
     }
 
     fn visit_while(&mut self, whl: &ExprWhile, ctx: &Context) -> SubResult {
@@ -291,10 +314,10 @@ impl SourceAnalysis {
     // LLVM does not consistently anchor a coverage region to the `loop` keyword line.
     // These might then be reported as coverage misses in force-covered functions,
     // so we ignore `loop` lines in force-covered functions.
-    // Bail if the body's first statement shares the line (`loop { stmt }`), since
-    // ignoring would swallow the statement's coverage.
+    // Keep the line if other code precedes the loop or the body starts on it.
     fn maybe_ignore_force_covered_loop_line(&mut self, loopex: &ExprLoop, ctx: &Context) {
-        let loop_line = loopex.loop_token.span().start().line;
+        let start = loopex.loop_token.span().start();
+        let loop_line = start.line;
         if let Some(first_stmt) = loopex.body.stmts.first() {
             if first_stmt.span().start().line <= loop_line {
                 return;
@@ -304,23 +327,50 @@ impl SourceAnalysis {
         if !analysis.is_force_covered(loop_line) {
             return;
         }
-        analysis.add_to_ignore([loop_line]);
+        if ctx
+            .file_contents
+            .lines()
+            .nth(loop_line - 1)
+            .is_some_and(|line| line.chars().take(start.column).all(char::is_whitespace))
+        {
+            analysis.add_to_ignore([loop_line]);
+        }
+    }
+
+    fn coverable_args(&mut self, args: &Punctuated<Expr, Comma>, ctx: &Context) -> HashSet<usize> {
+        let mut lines = HashSet::new();
+        for arg in args {
+            if matches!(arg, Expr::Lit(_)) {
+                continue;
+            }
+            let range = get_line_range(arg);
+            // A single-line match shares its call's coverage. Ignoring a fallback
+            // on that line would hide the reachable arms too.
+            if matches!(arg, Expr::Match(_)) && range.len() > 1 {
+                self.process_expr(arg, ctx);
+            }
+            lines.extend(range);
+        }
+        lines
     }
 
     fn visit_callable(&mut self, call: &ExprCall, ctx: &Context) -> SubResult {
         if self.check_attr_list(&call.attrs, ctx) {
             if !call.args.is_empty() && call.span().start().line != call.span().end().line {
-                let lines = get_coverable_args(&call.args);
-                let lines = get_line_range(call).filter(|x| !lines.contains(x));
+                let lines = self.coverable_args(&call.args, ctx);
+                let start = call.func.span().end().line + 1;
+                let lines = (start..=call.span().end().line).filter(|x| !lines.contains(x));
                 let analysis = self.get_line_analysis(ctx.file.to_path_buf());
                 analysis.add_to_ignore(lines);
             }
-            self.process_expr(&call.func, ctx);
+            // The callee can be known to be unreachable, as with unreachable_unchecked().
+            if self.process_expr(&call.func, ctx).is_unreachable() {
+                return SubResult::Unreachable;
+            }
         } else {
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             analysis.ignore_tokens(call);
         }
-        // We can't guess if a callable would actually be unreachable
         SubResult::Ok
     }
 
@@ -329,7 +379,7 @@ impl SourceAnalysis {
             self.process_expr(&meth.receiver, ctx);
             let start = meth.receiver.span().end().line + 1;
             let range = get_line_range(meth);
-            let lines = get_coverable_args(&meth.args);
+            let lines = self.coverable_args(&meth.args, ctx);
             let lines = (start..range.end).filter(|x| !lines.contains(x));
             let analysis = self.get_line_analysis(ctx.file.to_path_buf());
             analysis.add_to_ignore(lines);
@@ -376,27 +426,28 @@ impl SourceAnalysis {
 
     fn visit_struct_expr(&mut self, structure: &ExprStruct, ctx: &Context) -> SubResult {
         let mut cover: HashSet<usize> = HashSet::new();
-        for field in structure.fields.pairs() {
-            let first = match field {
-                Pair::Punctuated(t, _) => t,
-                Pair::End(t) => t,
-            };
-            let span = match first.member {
-                Member::Named(ref i) => i.span(),
-                Member::Unnamed(ref i) => i.span,
-            };
-            match first.expr {
-                Expr::Lit(_) | Expr::Path(_) => {}
-                _ => {
-                    cover.insert(span.start().line);
-                }
-            }
-        }
+        cover_struct_values(structure, &mut cover);
         let x = get_line_range(structure).filter(|x| !cover.contains(x));
         let analysis = self.get_line_analysis(ctx.file.to_path_buf());
         analysis.add_to_ignore(x);
         // struct expressions are never unreachable by themselves
         SubResult::Ok
+    }
+}
+
+fn cover_struct_values(structure: &ExprStruct, cover: &mut HashSet<usize>) {
+    let fields = structure
+        .fields
+        .iter()
+        .map(|field| (field.member.span(), &field.expr));
+    let update = structure.rest.as_deref().map(|expr| (expr.span(), expr));
+    for (span, value) in fields.chain(update) {
+        match value {
+            Expr::Lit(_) | Expr::Path(_) => continue,
+            Expr::Struct(inner) => cover_struct_values(inner, cover),
+            expr => cover.extend(get_line_range(expr)),
+        }
+        cover.insert(span.start().line);
     }
 }
 
@@ -438,19 +489,4 @@ fn pat_ident_is_path_by_convention(i: &PatIdent) -> bool {
             .chars()
             .next()
             .is_some_and(|c| c.is_ascii_uppercase())
-}
-
-fn get_coverable_args(args: &Punctuated<Expr, Comma>) -> HashSet<usize> {
-    let mut lines: HashSet<usize> = HashSet::new();
-    for a in args.iter() {
-        match *a {
-            Expr::Lit(_) => {}
-            _ => {
-                for i in get_line_range(a) {
-                    lines.insert(i);
-                }
-            }
-        }
-    }
-    lines
 }

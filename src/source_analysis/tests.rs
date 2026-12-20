@@ -56,6 +56,38 @@ fn logical_lines_let_bindings() {
     assert!(!lines.logical_lines.contains_key(&11));
 }
 
+/// Wrapping a let binding must not change whether its initializer is ignored.
+#[test]
+fn let_initializer_macro_filtering() {
+    for (expr, ignored) in [
+        ("todo!()", true),
+        ("unimplemented!()", true),
+        ("line!()", false),
+    ] {
+        for (separator, line) in [(" ", 2), ("\n        ", 3)] {
+            let source = format!("fn f() {{\n    let x: u32 ={separator}{expr};\n}}");
+            let lines = analyse_source(&source);
+            assert_eq!(lines.should_ignore(line), ignored, "{source}");
+        }
+    }
+}
+
+/// The binding still executes when it shares a line with an unreachable
+/// fallback or a struct literal whose fields need no separate coverage.
+#[test]
+fn single_line_let_keeps_reachable_bindings() {
+    let lines = analyse_source(
+        "struct Point { x: u32 }
+        fn point(input: Option<u32>) -> Point {
+            let Some(x) = input else { unreachable!() };
+            let point = Point { x };
+            point
+        }",
+    );
+    assert!(!lines.should_ignore(3));
+    assert!(!lines.should_ignore(4));
+}
+
 #[test]
 fn match_pattern_logical_lines() {
     let config = Config::default();
@@ -549,6 +581,7 @@ fn match_arm_header_ignored_before_split_guard() {
     assert!(!lines.is_force_covered(3));
     // L4 `if x > 0 => {` — guard row, coverable via its region.
     assert!(!lines.should_ignore(4));
+    assert_eq!(analysis.lines.normalise(ctx.file, 4).1, 4);
 }
 
 // Rule under test: the `loop` keyword line must be ignored in force-covered
@@ -1238,6 +1271,31 @@ fn include_nonstd_tests() {
     assert!(!lines.ignore.contains(&Lines::Line(3)));
 }
 
+/// Test macros with names ending in `test` follow the same inclusion rules as `#[test]`.
+#[test]
+fn include_tests_with_custom_attributes() {
+    for include in [false, true] {
+        let mut config = Config::default();
+        config.set_include_tests(include);
+        for attr in ["rstest", "wasm_bindgen_test", "rstest::rstest"] {
+            let source = format!("#[{attr}]\nfn example() {{\n    assert!(true);\n}}");
+            let lines = analyse_source_with_config(&source, &config);
+            assert_eq!(
+                lines.should_ignore(3),
+                !include,
+                "{attr}, include_tests={include}"
+            );
+        }
+    }
+
+    let source = "#[rstest]\n#[ignore]\nfn example() {\n    assert!(true);\n}";
+    let mut config = Config::default();
+    config.set_include_tests(true);
+    assert!(analyse_source_with_config(source, &config).should_ignore(4));
+    config.run_ignored = true;
+    assert!(!analyse_source_with_config(source, &config).should_ignore(4));
+}
+
 #[test]
 fn filter_test_utilities() {
     let mut config = Config::default();
@@ -1398,6 +1456,29 @@ fn filter_unsafe() {
     analysis.process_items(&parser.items, &ctx);
     let lines = analysis.get_line_analysis(ctx.file.to_path_buf());
     assert!(!lines.ignore.contains(&Lines::Line(3)));
+}
+
+/// Moving the closing brace onto the expression's line must keep the expression
+/// in coverage, even when the entire generic function fits on one line.
+#[test]
+fn cover_generic_fn_body_through_closing_line() {
+    let lines = analyse_source(
+        "fn one_line<T>(x: T) -> T { x }
+        fn two_lines<T>(x: T) -> T {
+            x }
+        fn three_lines<T>(x: T) -> T {
+            x
+        }",
+    );
+
+    for line in [1, 3, 5] {
+        assert!(!lines.should_ignore(line), "line {line} contains code");
+        assert!(
+            lines.is_force_covered(line),
+            "line {line} should be covered"
+        );
+    }
+    assert!(!lines.is_force_covered(6));
 }
 
 #[test]
@@ -1687,6 +1768,37 @@ fn filter_closure_contents() {
     analysis.process_items(&parser.items, &ctx);
     let lines = analysis.get_line_analysis(ctx.file.to_path_buf());
     assert!(!lines.ignore.contains(&Lines::Line(3)));
+}
+
+/// Source analysis should keep the same branch that rustc builds with or
+/// without `--cfg=tarpaulin`. The explicit coverage exclusion is independent.
+#[test]
+fn avoid_cfg_tarpaulin_selects_the_complementary_branch() {
+    let source = "#[cfg(tarpaulin)]
+        mod enabled {
+            fn f() { work(); }
+        }
+        #[cfg(not(tarpaulin))]
+        mod disabled {
+            fn g() { work(); }
+        }
+        #[cfg(tarpaulin)]
+        fn enabled_fn() { work(); }
+        #[cfg(not(tarpaulin))]
+        fn disabled_fn() { work(); }
+        #[cfg(not(tarpaulin_include))]
+        fn excluded() { work(); }";
+
+    for avoid in [false, true] {
+        let mut config = Config::default();
+        config.avoid_cfg_tarpaulin = avoid;
+        let lines = analyse_source_with_config(source, &config);
+        assert_eq!(lines.should_ignore(3), avoid);
+        assert_eq!(lines.should_ignore(7), !avoid);
+        assert_eq!(lines.should_ignore(10), avoid);
+        assert_eq!(lines.should_ignore(12), !avoid);
+        assert!(lines.should_ignore(14));
+    }
 }
 
 #[test]
@@ -2099,6 +2211,133 @@ fn filter_multi_line_decls() {
     assert!(lines.ignore.contains(&Lines::Line(4)));
 }
 
+fn analyse_source(file_contents: &str) -> LineAnalysis {
+    analyse_source_with_config(file_contents, &Config::default())
+}
+
+fn analyse_source_with_config(file_contents: &str, config: &Config) -> LineAnalysis {
+    let ctx = Context {
+        config,
+        file_contents,
+        file: Path::new(""),
+        ignore_mods: RefCell::new(HashSet::new()),
+        symbol_stack: RefCell::new(Vec::new()),
+    };
+    let file = parse_file(file_contents).expect("parse test source");
+    let mut analysis = SourceAnalysis::new();
+    analysis.find_ignorable_lines(&ctx);
+    analysis.process_items(&file.items, &ctx);
+    analysis
+        .lines
+        .remove(ctx.file)
+        .expect("source was analysed")
+}
+
+/// A successful pattern match still produces a value when the fallback is unreachable.
+#[test]
+fn unreachable_else_keeps_if_let_body() {
+    let lines = analyse_source(
+        "fn increment(x: Option<u32>) -> u32 {
+            if let Some(v) = x {
+                v + 1
+            } else {
+                unreachable!()
+            }
+        }",
+    );
+    for line in [1, 2, 3] {
+        assert!(!lines.should_ignore(line), "line {line} is reachable");
+    }
+    assert!(lines.should_ignore(5));
+}
+
+/// A guard without an explicit else can fall through to the next statement.
+#[test]
+fn unreachable_guard_keeps_condition_and_fallthrough() {
+    let lines = analyse_source(
+        "fn greet(invalid: bool) {
+            if invalid {
+                unreachable!();
+            }
+            println!(\"hi\");
+        }",
+    );
+    for line in [1, 2, 5] {
+        assert!(!lines.should_ignore(line), "line {line} is reachable");
+    }
+    assert!(lines.should_ignore(3));
+}
+
+/// Unreachability propagates to the function when both branches are unreachable.
+#[test]
+fn unreachable_branches_exclude_function() {
+    let lines = analyse_source(
+        "fn impossible(c: bool) {
+            if c {
+                unreachable!();
+            } else {
+                unreachable!();
+            }
+        }",
+    );
+    assert!(lines.should_ignore(1));
+    assert!(lines.should_ignore(2));
+}
+
+/// An unreachable branch must not remove the shared condition line from
+/// coverage, even for generic functions without a monomorphisation.
+#[test]
+fn unreachable_branch_shares_condition_line() {
+    let lines = analyse_source(
+        "fn choose<T>(c: bool, value: T) -> T {
+            if c { unreachable!() } else { value }
+        }",
+    );
+    assert!(!lines.should_ignore(2));
+    assert!(lines.is_force_covered(2));
+}
+
+/// A tail call to `unreachable_unchecked` excludes the function only if no branch returns.
+#[test]
+fn unreachable_unchecked_propagates_to_function() {
+    for source in [
+        "fn impossible(x: u32) -> u32 {
+            let y = x + 1;
+            unsafe { std::hint::unreachable_unchecked() }
+        }",
+        "fn impossible(c: bool) -> u32 {
+            if c {
+                unsafe { std::hint::unreachable_unchecked() }
+            } else {
+                unsafe { core::hint::unreachable_unchecked() }
+            }
+        }",
+    ] {
+        let lines = analyse_source(source);
+        for line in 1..=source.lines().count() {
+            assert!(lines.should_ignore(line), "line {line} in {source}");
+        }
+    }
+}
+
+/// An unchecked fallback must not hide the branch that returns a value.
+#[test]
+fn unreachable_unchecked_keeps_reachable_branch() {
+    let lines = analyse_source(
+        "fn value(x: Option<u32>) -> u32 {
+            if let Some(v) = x {
+                v
+            } else {
+                unsafe { std::hint::unreachable_unchecked() }
+            }
+        }",
+    );
+    for line in [1, 2, 3] {
+        assert!(!lines.should_ignore(line), "line {line} is reachable");
+    }
+    assert!(lines.should_ignore(5));
+}
+
 #[test]
 fn unreachable_propagate() {
     let config = Config::default();
@@ -2502,6 +2741,41 @@ fn ignore_trait_types() {
     assert!(lines.ignore.contains(&Lines::Line(5)));
 }
 
+/// Rust omits the `r#` prefix from both module filenames and parent directories.
+#[test]
+fn excluded_raw_modules_use_unprefixed_paths() {
+    let mut config = Config::default();
+    config.set_include_tests(false);
+    let ctx = Context {
+        config: &config,
+        file_contents: "
+            #[cfg(test)]
+            mod r#type;
+            mod r#async {
+                #[cfg(test)]
+                mod r#match;
+            }
+            #[cfg(test)]
+            mod r#loop {
+                mod r#move;
+            }
+        ",
+        file: Path::new("src/lib.rs"),
+        ignore_mods: RefCell::new(HashSet::new()),
+        symbol_stack: RefCell::new(Vec::new()),
+    };
+    let file = parse_file(ctx.file_contents).expect("parse raw module declarations");
+    let mut analysis = SourceAnalysis::new();
+    analysis.process_items(&file.items, &ctx);
+    let ignored = ctx.ignore_mods.into_inner();
+    for path in ["src/type.rs", "src/async/match.rs", "src/loop/move.rs"] {
+        assert!(
+            ignored.contains(Path::new(path)),
+            "{path} missing from {ignored:?}"
+        );
+    }
+}
+
 #[test]
 fn module_nesting_correct() {
     let config = Config::default();
@@ -2685,6 +2959,27 @@ fn cfg_feature_modules_ignore_inactive_features() {
     assert!(!ignored_modules.contains(&root.join("src/not_feature_b.rs")));
 }
 
+/// Cargo accepts spaces and commas in the same `--features` list.
+#[test]
+fn cfg_feature_modules_accept_space_and_comma_separators() {
+    let root = feature_gated_module_root();
+    for features in [
+        "feature_b feature_c",
+        "feature_b,feature_c",
+        "feature_b, feature_c,",
+        "feature_b,feature_gated_module/feature_c",
+    ] {
+        let config = feature_config(Some(features), true, false);
+        let ignored = ignored_modules_for_feature_cfg(&config);
+        for module in ["src/feature_b.rs", "src/feature_c.rs"] {
+            assert!(
+                !ignored.contains(&root.join(module)),
+                "{module} ignored with --features {features:?}"
+            );
+        }
+    }
+}
+
 /// Verifies `--features feature_a` activates modules gated only by feature_b or feature_c.
 #[test]
 fn cfg_feature_modules_expand_transitive_feature_dependencies() {
@@ -2741,6 +3036,42 @@ fn cfg_feature_modules_keep_unknown_predicates_unless_definitely_false() {
     let config = feature_config(None, true, false);
     let ignored_modules = ignored_modules_for_feature_cfg(&config);
     assert!(ignored_modules.contains(&root.join("src/all_with_unknown_target.rs")));
+}
+
+/// Impl names must keep distinct Rust tokens separate, even when removing
+/// source whitespace would turn a trait object into an existing type name.
+#[test]
+fn impl_names_preserve_type_separators() {
+    let lines = analyse_source(
+        "trait Foo { fn f(&self); }
+        impl<'a> Foo for &'a str { fn f(&self) {} }
+        trait Bar { fn h(&self); }
+        impl<T> Bar for &mut T { fn h(&self) {} }
+        trait T {}
+        struct dynT;
+        impl dyn T { fn g(&self) {} }
+        impl dynT { fn g(&self) {} }
+        impl dyn crate::T
+            + Send { fn other(&self) {} }
+        struct Wrapper<T: ?Sized>(T);
+        impl<'a> Wrapper < [&'a /* borrowed */ mut str] > { fn nested(&self) {} }",
+    );
+    let names = lines
+        .functions
+        .keys()
+        .map(String::as_str)
+        .collect::<HashSet<_>>();
+    assert_eq!(
+        names,
+        HashSet::from([
+            "<impl Foo for &'a str>::f",
+            "<impl Bar for &mut T>::h",
+            "dyn T::g",
+            "dynT::g",
+            "dyn crate::T + Send::other",
+            "Wrapper<[&'a mut str]>::nested",
+        ])
+    );
 }
 
 #[test]
@@ -2887,4 +3218,356 @@ fn get_function_names() {
     ];
 
     assert_eq!(functions, &expected_fns);
+}
+
+/// Wrapping literal arguments must keep the call itself coverable, while
+/// the literal lines still need no separate coverage.
+#[test]
+fn multiline_calls_keep_the_callee() {
+    let lines = analyse_source(
+        "fn f() {
+        work(
+            1,
+            2,
+        );
+        work(
+            value(),
+            2,
+        );
+    }",
+    );
+    assert!(!lines.should_ignore(2));
+    assert!(lines.should_ignore(3));
+    assert!(lines.should_ignore(4));
+    assert!(!lines.should_ignore(6));
+    assert!(!lines.should_ignore(7));
+    assert!(lines.should_ignore(8));
+}
+
+/// A disabled `if` must not hide the reachable statement that follows it,
+/// even when both branches of the disabled expression diverge.
+#[test]
+fn excluded_if_respects_cfg() {
+    for body in ["work()", "unreachable!()"] {
+        let lines = analyse_source(&format!(
+            "fn f() {{
+            #[cfg(not(tarpaulin_include))]
+            if condition() {{
+                {body}
+            }} else {{
+                {body}
+            }}
+            work();
+        }}"
+        ));
+        for line in 2..=7 {
+            assert!(lines.should_ignore(line), "line {line}");
+        }
+        assert!(!lines.should_ignore(8));
+    }
+}
+
+/// An uninstrumented loop header can share a line with an instrumented
+/// binding or call. Only the standalone header should be ignored.
+#[test]
+fn loop_headers_with_other_code_keep_coverage() {
+    let lines = analyse_source(
+        "fn f<T>(input: Option<T>) {
+        match input {
+            Some(x) => loop {
+                work(&x);
+            },
+            None => {}
+        }
+        let value = loop {
+            break 42;
+        };
+        work(value); loop {
+            break;
+        }
+        loop {
+            break;
+        }
+    }",
+    );
+    for line in [3, 8, 11] {
+        assert!(lines.is_force_covered(line), "line {line}");
+    }
+    assert!(lines.should_ignore(14));
+}
+
+/// Wrapping a match in a constructor or method argument must keep its
+/// successful arm coverable and exclude the unreachable fallback.
+#[test]
+fn match_arms_in_call_arguments() {
+    for callee in ["Ok", "out.push"] {
+        let lines = analyse_source(&format!(
+            "fn f(x: u32) {{
+            {callee}(match x {{
+                0 => work(),
+                _ => unreachable!(),
+            }});
+            {callee}(match x {{ 0 => work(), _ => unreachable!() }});
+        }}"
+        ));
+        assert!(!lines.should_ignore(2));
+        assert!(!lines.should_ignore(3));
+        assert!(lines.should_ignore(4));
+        assert!(!lines.should_ignore(6));
+    }
+}
+
+/// Nested fields, continued expressions and struct updates can all call
+/// functions. Plain values still need no separate coverage.
+#[test]
+fn struct_literals_keep_computed_values() {
+    let lines = analyse_source(
+        "fn f() -> Outer {
+        Outer {
+            inner: Inner {
+                x: foo(),
+                y: 1,
+            },
+            sum: foo()
+                + bar(),
+            ..Default::default()
+        }
+    }",
+    );
+    for line in [4, 7, 8, 9] {
+        assert!(!lines.should_ignore(line), "line {line}");
+    }
+    assert!(lines.should_ignore(5));
+}
+
+/// A multiline signature can end on the first statement's line. Wrapping
+/// the arguments or adding a where clause must not hide the body.
+#[test]
+fn function_body_on_final_signature_line() {
+    let lines = analyse_source(
+        "fn add(
+        a: u32,
+    ) -> u32 { a + 1 }
+    fn make<T>() -> T
+    where T: Default { T::default() }
+    fn normal(
+        a: u32,
+    ) -> u32 {
+        a + 1
+    }",
+    );
+    for line in [3, 5, 9] {
+        assert!(!lines.should_ignore(line), "line {line}");
+    }
+    assert!(lines.is_force_covered(5));
+    for line in [2, 7, 8] {
+        assert!(lines.should_ignore(line), "line {line}");
+    }
+}
+
+/// First-line filtering must preserve function entry points regardless of
+/// indentation, modifiers or an enclosing impl, while skipping a header.
+#[test]
+fn first_line_with_function_code() {
+    let dir = tempfile::tempdir().expect("create test source directory");
+    let path = dir.path().join("lib.rs");
+    for (source, ignored) in [
+        ("async fn f() { work() }", false),
+        ("const fn f() -> u8 { 1 }", false),
+        ("unsafe fn f() { work() }", false),
+        ("impl S { fn f(&self) { work() } }", false),
+        ("    pub fn f() { work() }", false),
+        ("// header\nfn f() { work() }", true),
+    ] {
+        std::fs::write(&path, source).expect("write source");
+        let mut analysis = SourceAnalysis::new();
+        analysis.analyse_package(&path, dir.path(), &Config::default(), &mut HashSet::new());
+        assert_eq!(analysis.lines[&path].should_ignore(1), ignored, "{source}");
+    }
+}
+
+/// Both binary and library roots resolve nested modules relative to
+/// their directory. An ordinary module introduces its own directory.
+#[test]
+fn nested_modules_under_binary_root() {
+    let config = Config::default();
+    let file_contents = "#[cfg(test)] mod tests { mod helper; }";
+    let file = parse_file(file_contents).expect("parse module declarations");
+    for (root, expected) in [
+        ("src/main.rs", "src/tests/helper.rs"),
+        ("src/lib.rs", "src/tests/helper.rs"),
+        ("src/other.rs", "src/other/tests/helper.rs"),
+    ] {
+        let ctx = Context {
+            config: &config,
+            file_contents,
+            file: Path::new(root),
+            ignore_mods: RefCell::default(),
+            symbol_stack: RefCell::default(),
+        };
+        SourceAnalysis::new().process_items(&file.items, &ctx);
+        assert!(
+            ctx.ignore_mods.borrow().contains(Path::new(expected)),
+            "{root}"
+        );
+    }
+}
+
+/// A module can have both a source file and a directory of children.
+/// Excluding the module must skip both, without swallowing its siblings.
+#[test]
+fn excluded_module_with_child_directory() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/excluded_module/src");
+    for include in [false, true] {
+        let mut config = Config::default();
+        config.set_include_tests(include);
+        let mut filtered = HashSet::new();
+        SourceAnalysis::new().analyse_package(&root.join("lib.rs"), &root, &config, &mut filtered);
+        assert_eq!(filtered.contains(&root.join("tests.rs")), !include);
+        assert_eq!(filtered.contains(&root.join("tests/helper.rs")), !include);
+        assert!(!filtered.contains(&root.join("lib.rs")));
+    }
+}
+
+/// A crate-level exclusion on the library only applies to its modules,
+/// even when other crate roots share the source directory.
+#[test]
+fn excluded_library_keeps_binary_roots() {
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/excluded_library/Cargo.toml");
+    let config = Config::with_manifest(manifest);
+    let analysis = SourceAnalysis::get_analysis(&config);
+    // The source walker uses Cargo's root without the Windows verbatim prefix.
+    let src = config.root().join("src");
+    for binary in ["main.rs", "bin/tool.rs"] {
+        assert!(
+            !analysis.lines[&src.join(binary)].should_ignore(1),
+            "{binary}"
+        );
+    }
+    assert!(analysis.lines[&src.join("lib.rs")].should_ignore(2));
+    assert!(analysis.lines[&src.join("internal.rs")].should_ignore(1));
+}
+
+/// A strong dependency reference enables the optional dependency. Neither
+/// form imports the dependency's feature into the current package.
+#[test]
+fn dependency_features_stay_scoped() {
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dependency_features/Cargo.toml");
+    let mut config = Config::with_manifest(manifest);
+    let lib = config.root().join("src/lib.rs");
+    for feature in ["strong", "weak", "outer/std", "other/std"] {
+        config.features = Some(feature.into());
+        let analysis = SourceAnalysis::get_analysis(&config);
+        let lines = &analysis.lines[&lib];
+        assert_eq!(lines.should_ignore(3), feature != "outer/std", "{feature}");
+        assert_eq!(
+            lines.should_ignore(7),
+            !matches!(feature, "strong" | "other/std"),
+            "{feature}"
+        );
+    }
+}
+
+/// Function gates use the package's resolved local features. Unknown
+/// target predicates alone cannot rule a function out.
+#[test]
+fn cfg_feature_functions_follow_enabled_features() {
+    let path = feature_gated_module_root().join("src/lib.rs");
+    let file_contents = r#"#[cfg(feature = "feature_c")]
+        fn gated() { work() }
+        #[cfg(not(feature = "feature_c"))]
+        fn inverse() { work() }
+        #[cfg(any(feature = "feature_c", unix))]
+        fn uncertain() { work() }"#;
+    let file = parse_file(file_contents).expect("parse gated functions");
+    for features in [None, Some("feature_a")] {
+        let config = feature_config(features, true, false);
+        let ctx = Context {
+            config: &config,
+            file_contents,
+            file: &path,
+            ignore_mods: RefCell::default(),
+            symbol_stack: RefCell::default(),
+        };
+        let mut analysis = SourceAnalysis::new();
+        analysis.process_items(&file.items, &ctx);
+        let lines = &analysis.lines[&path];
+        assert_eq!(lines.should_ignore(2), features.is_none());
+        assert_eq!(lines.should_ignore(4), features.is_some());
+        assert!(!lines.should_ignore(6));
+    }
+}
+
+/// The documented conditional test exclusion only applies with the
+/// tarpaulin cfg enabled. Running ignored tests includes the body again.
+#[test]
+fn conditional_test_ignore() {
+    let source = "#[test]
+        #[cfg_attr(tarpaulin, ignore)]
+        fn conditional() {
+            work()
+        }
+        #[test]
+        #[ignore]
+        fn unconditional() {
+            work()
+        }";
+    for avoid in [false, true] {
+        for run_ignored in [false, true] {
+            let mut config = Config::default();
+            config.set_include_tests(true);
+            config.avoid_cfg_tarpaulin = avoid;
+            config.run_ignored = run_ignored;
+            let lines = analyse_source_with_config(source, &config);
+            assert_eq!(lines.should_ignore(4), !avoid && !run_ignored);
+            assert_eq!(lines.should_ignore(9), !run_ignored);
+        }
+    }
+}
+
+/// Library callers can supply just a span or a token stream. Explicit
+/// line exclusions must still win when there is no source text.
+#[test]
+fn force_cover_without_source_text() {
+    let source = "fn f() {\n    first();\n    second();\n}";
+    let function: ItemFn = parse_str(source).expect("parse function");
+    for contents in [None, Some(source)] {
+        let mut span = LineAnalysis::default();
+        let mut tokens = LineAnalysis::default();
+        span.add_to_ignore([2]);
+        tokens.add_to_ignore([2]);
+        span.cover_span(function.block.span(), contents);
+        tokens.cover_token_stream(function.block.to_token_stream(), contents);
+        for lines in [span, tokens] {
+            assert!(!lines.is_force_covered(2));
+            assert!(lines.is_force_covered(3));
+        }
+    }
+}
+
+/// Comments have no tokens of their own. Neither a trailing comment nor
+/// a comment marker inside a string should hide executable tokens.
+#[test]
+fn force_cover_code_with_comment_markers() {
+    let lines = analyse_source(
+        r#"fn f<T>() {
+        work(); // note
+        let url = "https://example.com";
+        work(); /* note */
+        let glob = "dir/*";
+        work(); /* start
+           /* nested */
+           end */ work();
+        // standalone
+        /* standalone */
+    }"#,
+    );
+    for line in [2, 3, 4, 5, 6, 8] {
+        assert!(lines.is_force_covered(line), "line {line}");
+    }
+    for line in [7, 9, 10] {
+        assert!(!lines.is_force_covered(line), "line {line}");
+    }
 }

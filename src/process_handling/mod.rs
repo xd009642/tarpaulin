@@ -189,18 +189,14 @@ fn get_env_vars(
     config: &Config,
     cargo_config: &CargoConfigFields,
 ) -> HashMap<String, String> {
-    let mut envars = HashMap::default();
-
-    for (key, value) in cargo_config.env_vars.iter() {
-        envars.insert(key.to_string(), value.to_string());
-    }
-
-    for (key, value) in env::vars() {
-        // Avoid adding it twice
-        if key == LD_PATH_VAR && test.has_linker_paths() || key == "RUSTFLAGS" {
-            continue;
+    // Cargo config resolution already skips non-forced values set in the environment.
+    let mut envars = cargo_config.env_vars.clone();
+    // Command inherits non-UTF-8 entries unchanged. Only UTF-8 entries can
+    // participate in the string-based Cargo environment overrides here.
+    for (key, value) in env::vars_os() {
+        if let (Ok(key), Ok(value)) = (key.into_string(), value.into_string()) {
+            envars.entry(key).or_insert(value);
         }
-        envars.insert(key.to_string(), value.to_string());
     }
     if config.verbose && !envars.contains_key("RUST_BACKTRACE") {
         envars.insert("RUST_BACKTRACE".to_string(), "1".to_string());
@@ -225,13 +221,8 @@ fn get_env_vars(
     }
     envars.insert(
         "RUSTFLAGS".to_string(),
-        crate::cargo::build_rust_flags(config, cargo_config),
+        crate::cargo::build_rust_args(config, cargo_config).join(" "),
     );
-    for key in crate::cargo::COVERAGE_WRAPPER_ENV {
-        if let Some(value) = cargo_config.env_vars.get(key) {
-            envars.insert(key.into(), value.clone());
-        }
-    }
 
     envars
 }
@@ -270,9 +261,7 @@ fn execute_test(
 
     debug!("Current working dir: {:?}", env::current_dir());
 
-    let mut envars = get_env_vars(test, config, &cargo_config)
-        .drain()
-        .collect::<Vec<(String, String)>>();
+    let mut envars = get_env_vars(test, config, &cargo_config);
 
     let mut argv = vec![];
     if ignored {
@@ -283,17 +272,14 @@ fn execute_test(
         argv.push("--color".to_string());
         argv.push(config.color.to_string().to_ascii_lowercase());
     }
-    if let Ok(threads) = env::var("RUST_TEST_THREADS") {
-        envars.push(("RUST_TEST_THREADS".to_string(), threads));
-    } else if let Some(tt) = cargo_config.env_vars.get("RUST_TEST_THREADS") {
-        envars.push(("RUST_TEST_THREADS".to_string(), tt.clone()));
-    } else if test.is_test_type()
+    if test.is_test_type()
         && !config.implicit_test_threads
         && !config.varargs.iter().any(|x| x.contains("--test-threads"))
+        && let Some(threads) = num_threads
     {
-        if let Some(threads) = num_threads {
-            envars.push(("RUST_TEST_THREADS".to_string(), threads.to_string()));
-        }
+        envars
+            .entry("RUST_TEST_THREADS".to_string())
+            .or_insert_with(|| threads.to_string());
     }
 
     match config.engine() {
@@ -304,10 +290,10 @@ fn execute_test(
             let profile_dir = config
                 .profraw_dir()
                 .join(format!("{}_%m-%p.profraw", test.file_name()));
-            envars.push((
+            envars.insert(
                 "LLVM_PROFILE_FILE".to_string(),
                 profile_dir.display().to_string(),
-            ));
+            );
             debug!("Env vars: {:?}", envars);
             debug!("Args: {:?}", argv);
             let mut child = llvm_test_command(test.path(), &cargo_config, &argv);
@@ -321,7 +307,8 @@ fn execute_test(
             argv.insert(0, test.path().display().to_string());
             debug!("Env vars: {:?}", envars);
             debug!("Args: {:?}", argv);
-            execute(test.path(), &argv, envars.as_slice())
+            let envars: Vec<_> = envars.into_iter().collect();
+            execute(test.path(), &argv, &envars)
         }
         e => Err(RunError::Engine(format!("invalid execution engine {e:?}"))),
     }

@@ -150,6 +150,10 @@ impl TestBinary {
 
     /// Convert linker paths to an LD_LIBRARY_PATH.
     pub fn ld_library_path(&self) -> String {
+        self.prepend_linker_paths(env::var(LD_PATH_VAR).ok().as_deref())
+    }
+
+    fn prepend_linker_paths(&self, inherited: Option<&str>) -> String {
         cfg_if::cfg_if! {
             if #[cfg(windows)] {
                 const PATH_SEP: &str = ";";
@@ -164,9 +168,9 @@ impl TestBinary {
             .map(|x| x.display().to_string())
             .collect::<Vec<String>>()
             .join(PATH_SEP);
-        if let Ok(ld) = env::var(LD_PATH_VAR) {
+        if let Some(ld) = inherited.filter(|path| !path.is_empty()) {
             new_vals.push_str(PATH_SEP);
-            new_vals.push_str(ld.as_str());
+            new_vals.push_str(ld);
         }
         new_vals
     }
@@ -807,63 +811,63 @@ fn clean_doctest_folder<P: AsRef<Path>>(doctest_dir: P) {
     }
 }
 
-fn handle_llvm_flags(value: &mut String, config: &Config) {
+fn handle_llvm_flags(args: &mut Vec<String>, config: &Config) {
     if config.engine() == TraceEngine::Llvm {
-        value.push_str(llvm_coverage_rustflag());
+        args.push(llvm_coverage_rustflag().trim().to_owned());
     } else if !config.no_dead_code {
-        value.push_str(" -Clink-dead-code ");
+        args.push("-Clink-dead-code".to_owned());
     }
 }
 
 pub fn rust_flags(config: &Config, cargo_config: &CargoConfigFields) -> String {
-    rust_flags_impl(config, cargo_config, true)
+    rust_args(config, cargo_config, true).join(" ")
 }
 
-pub(crate) fn build_rust_flags(config: &Config, cargo_config: &CargoConfigFields) -> String {
+pub(crate) fn build_rust_args(config: &Config, cargo_config: &CargoConfigFields) -> Vec<String> {
     let wrapped = cargo_config
         .env_vars
         .contains_key("__TARPAULIN_COVERAGE_FLAGS");
-    let mut flags = rust_flags_impl(config, cargo_config, !wrapped);
+    let mut args = rust_args(config, cargo_config, !wrapped);
     if wrapped {
         // Nested build systems can clear rustflags to opt out of instrumentation.
-        flags.push_str(" --cfg=tarpaulin_instrumentation");
+        args.push("--cfg=tarpaulin_instrumentation".to_owned());
     }
-    flags
+    args
 }
 
-fn rust_flags_impl(config: &Config, cargo_config: &CargoConfigFields, instrument: bool) -> String {
-    const RUSTFLAGS: &str = "RUSTFLAGS";
-    let mut value = config.rustflags.clone().unwrap_or_default();
-    value.push_str(" -Cdebuginfo=2 ");
-    value.push_str("-Cstrip=none ");
+// Only plain flag strings need splitting. Cargo config arrays already contain individual arguments.
+fn split_flags(flags: &str) -> Vec<String> {
+    flags.split_whitespace().map(str::to_owned).collect()
+}
+
+fn rust_args(config: &Config, cargo_config: &CargoConfigFields, instrument: bool) -> Vec<String> {
+    let mut args = split_flags(config.rustflags.as_deref().unwrap_or_default());
+    args.push("-Cdebuginfo=2".to_owned());
+    args.push("-Cstrip=none".to_owned());
     if !config.avoid_cfg_tarpaulin {
-        value.push_str("--cfg=tarpaulin ");
+        args.push("--cfg=tarpaulin".to_owned());
     }
     if config.release {
-        value.push_str("-Cdebug-assertions=off ");
+        args.push("-Cdebug-assertions=off".to_owned());
     }
     if instrument || config.engine() != TraceEngine::Llvm {
-        handle_llvm_flags(&mut value, config);
+        handle_llvm_flags(&mut args, config);
     }
-    static DEBUG_INFO: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\-C\s*debuginfo=\d").unwrap());
-    static DEAD_CODE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\-C\s*link-dead-code").unwrap());
-    if let Ok(vtemp) = env::var(RUSTFLAGS) {
-        let temp = DEBUG_INFO.replace_all(&vtemp, " ");
+    if let Ok(flags) = env::var("RUSTFLAGS") {
         if config.no_dead_code {
-            value.push_str(&DEAD_CODE.replace_all(&temp, " "));
+            static DEAD_CODE: LazyLock<Regex> = LazyLock::new(|| {
+                Regex::new(r"\-C\s*link-dead-code").expect("valid link-dead-code regex")
+            });
+            args.extend(split_flags(&DEAD_CODE.replace_all(&flags, " ")));
         } else {
-            value.push_str(&temp);
+            args.extend(split_flags(&flags));
         }
     } else {
-        let vtemp = cargo_config.rust_flags.join(" ");
-        value.push_str(&DEBUG_INFO.replace_all(&vtemp, " "));
+        args.extend_from_slice(&cargo_config.rust_flags);
     }
-    value.push(' ');
-    value.push_str(&cargo_config.target_rust_flags.join(" "));
+    args.extend_from_slice(&cargo_config.target_rust_flags);
 
-    deduplicate_flags(&value)
+    deduplicate_flags(args)
 }
 
 pub fn rustdoc_flags(config: &Config, cargo_config: &CargoConfigFields) -> String {
@@ -871,70 +875,69 @@ pub fn rustdoc_flags(config: &Config, cargo_config: &CargoConfigFields) -> Strin
 }
 
 fn rustdoc_args(config: &Config, cargo_config: &CargoConfigFields) -> Vec<String> {
-    const RUSTDOC: &str = "RUSTDOCFLAGS";
-    let common_opts = " -Cdebuginfo=2 --cfg=tarpaulin -Cstrip=none ";
-    let mut value = format!("{} -Zunstable-options ", common_opts);
-    let supplied = env::var(RUSTDOC).unwrap_or_else(|_| cargo_config.rust_doc_flags.join(" "));
-    let mut supplied_args = supplied.split_whitespace();
+    let mut args = split_flags("-Cdebuginfo=2 --cfg=tarpaulin -Cstrip=none -Zunstable-options");
+    let supplied = env::var("RUSTDOCFLAGS")
+        .map(|flags| split_flags(&flags))
+        .unwrap_or_else(|_| cargo_config.rust_doc_flags.clone());
+    let mut supplied_args = supplied.into_iter();
     while let Some(arg) = supplied_args.next() {
         if arg == "--persist-doctests" {
             supplied_args.next();
         } else if !arg.starts_with("--persist-doctests=") {
-            value.push_str(arg);
-            value.push(' ');
+            args.push(arg);
         }
     }
-    handle_llvm_flags(&mut value, config);
-    let mut args: Vec<String> = deduplicate_flags(&value)
-        .split_whitespace()
-        .map(str::to_owned)
-        .collect();
+    handle_llvm_flags(&mut args, config);
+    let mut args = deduplicate_flags(args);
     args.push("--persist-doctests".to_owned());
     args.push(config.doctest_dir().to_string_lossy().into_owned());
     args
 }
 
-fn deduplicate_flags(flags: &str) -> String {
-    static CFG_FLAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\--cfg\s+"#).unwrap());
-    static C_FLAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\-C\s+"#).unwrap());
-    static Z_FLAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\-Z\s+"#).unwrap());
-    static W_FLAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\-W\s+"#).unwrap());
-    static A_FLAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\-A\s+"#).unwrap());
-    static D_FLAG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"\-D\s+"#).unwrap());
+fn deduplicate_flags(flags: Vec<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut result = Vec::new();
+    let mut flags = flags.into_iter();
+    while let Some(mut flag) = flags.next() {
+        // Keep separate values with their options. Two paths such as native=a and
+        // native=b would otherwise share the same deduplication key.
+        if matches!(flag.as_str(), "-L" | "-l" | "--check-cfg") {
+            result.push(flag);
+            result.extend(flags.next());
+            continue;
+        }
 
-    // Going to remove the excess spaces to make it easier to filter things.
-    let res = CFG_FLAG.replace_all(flags, "--cfg=");
-    let res = C_FLAG.replace_all(&res, "-C");
-    let res = Z_FLAG.replace_all(&res, "-Z");
-    let res = W_FLAG.replace_all(&res, "-W");
-    let res = A_FLAG.replace_all(&res, "-A");
-    let res = D_FLAG.replace_all(&res, "-D");
-
-    let mut flag_set = HashSet::new();
-    let mut result = vec![];
-    for val in res.split_whitespace() {
-        if val.starts_with("--cfg") {
-            if !flag_set.contains(&val) {
-                result.push(val);
-                flag_set.insert(val);
+        // Compare separate option/value pairs with their joined spelling, e.g. -C opt-level=2.
+        if matches!(flag.as_str(), "--cfg" | "-C" | "-Z" | "-W" | "-A" | "-D")
+            && let Some(value) = flags.next()
+        {
+            if flag == "--cfg" {
+                flag.push('=');
             }
+            flag.push_str(&value);
+        }
+
+        let key = if flag.starts_with("--cfg") {
+            flag.as_str()
         } else {
-            let id = val.split('=').next().unwrap();
-            // Each link argument is passed separately to the linker, in order.
-            if id == "-Clink-arg" || !flag_set.contains(id) {
-                flag_set.insert(id);
-                result.push(val);
-            }
+            flag.split_once('=').map_or(flag.as_str(), |(key, _)| key)
+        };
+        // Order and even exact repeats can matter when enabling and disabling features.
+        if key.starts_with("-L")
+            || key.starts_with("-l")
+            || matches!(key, "--check-cfg" | "-Clink-arg" | "-Ctarget-feature")
+            || seen.insert(key.to_owned())
+        {
+            result.push(flag);
         }
     }
-    result.join(" ")
+    result
 }
 
 fn setup_environment(cmd: &mut Command, config: &Config, cargo_config: &CargoConfigFields) {
     // https://github.com/rust-lang/rust/issues/107447
     cmd.env("LLVM_PROFILE_FILE", config.root().join(BUILD_PROFRAW));
     cmd.env("TARPAULIN", "1");
-    let value = build_rust_flags(config, cargo_config);
     for key in COVERAGE_WRAPPER_ENV {
         if let Some(value) = cargo_config.env_vars.get(key) {
             cmd.env(key, value);
@@ -944,7 +947,7 @@ fn setup_environment(cmd: &mut Command, config: &Config, cargo_config: &CargoCon
     cmd.env_remove("RUSTFLAGS");
     cmd.env(
         "CARGO_ENCODED_RUSTFLAGS",
-        value.split_whitespace().collect::<Vec<_>>().join("\x1f"),
+        build_rust_args(config, cargo_config).join("\x1f"),
     );
     let rustdoc_args = rustdoc_args(config, cargo_config);
     trace!("Setting rustdoc flags: {:?}", rustdoc_args);
@@ -984,6 +987,20 @@ pub fn llvm_coverage_rustflag() -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An empty inherited search path must not add the working directory.
+    #[test]
+    fn empty_library_path_adds_no_search_entry() {
+        let mut binary = TestBinary::new(PathBuf::from("test"), None);
+        binary.linker_paths.push(PathBuf::from("native"));
+        assert_eq!(binary.prepend_linker_paths(None), "native");
+        assert_eq!(binary.prepend_linker_paths(Some("")), "native");
+        let path = binary.prepend_linker_paths(Some("other"));
+        assert_eq!(
+            env::split_paths(&path).collect::<Vec<_>>(),
+            [PathBuf::from("native"), PathBuf::from("other")]
+        );
+    }
 
     /// Selector values must not become Cargo options, on Unix or Windows (cargo#17684).
     #[test]
@@ -1087,8 +1104,13 @@ mod tests {
     #[test]
     fn rustflags_are_encoded_for_cargo() {
         let config = Config::default();
+        let link_arg = "-Clink-arg=path with spaces/object.o";
+        let cargo_config = CargoConfigFields {
+            target_rust_flags: vec![link_arg.to_owned()],
+            ..Default::default()
+        };
         let mut cmd = Command::new("cargo");
-        setup_environment(&mut cmd, &config, &CargoConfigFields::default());
+        setup_environment(&mut cmd, &config, &cargo_config);
 
         let encoded = cmd
             .get_envs()
@@ -1101,6 +1123,7 @@ mod tests {
         assert!(args.contains(&"-Cdebuginfo=2"));
         assert!(args.contains(&"-Cstrip=none"));
         assert!(args.contains(&"--cfg=tarpaulin"));
+        assert!(args.contains(&link_arg));
         assert!(
             cmd.get_envs()
                 .any(|(key, value)| key == "RUSTFLAGS" && value.is_none())
@@ -1158,33 +1181,51 @@ mod tests {
         assert!(!version.supports_llvm_cov());
     }
 
+    /// Repeated rustc and rustdoc options must keep their values in argument order.
+    #[test]
+    fn repeatable_flags_keep_their_values() {
+        for flags in [
+            "-L native=/opt/a -L native=/opt/b",
+            "-Lnative=/opt/a -Lnative=/opt/b",
+            "-l foo -l bar",
+            "-lstatic=foo -lstatic=bar",
+            "--check-cfg cfg(a) --check-cfg cfg(b)",
+            "--check-cfg=cfg(a) --check-cfg=cfg(b)",
+            "-Ctarget-feature=+avx -Ctarget-feature=+fma",
+            "-Ctarget-feature=+avx -Ctarget-feature=-avx -Ctarget-feature=+avx",
+        ] {
+            let args = split_flags(flags);
+            assert_eq!(deduplicate_flags(args.clone()), args);
+        }
+        assert_eq!(
+            deduplicate_flags(split_flags("-C target-feature=+avx -C target-feature=+fma")),
+            ["-Ctarget-feature=+avx", "-Ctarget-feature=+fma"]
+        );
+    }
+
     #[test]
     fn no_duplicate_flags() {
+        let dedup = |flags: &str| deduplicate_flags(split_flags(flags)).join(" ");
+        assert_eq!(dedup("--cfg=tarpaulin --cfg tarpaulin"), "--cfg=tarpaulin");
         assert_eq!(
-            deduplicate_flags("--cfg=tarpaulin --cfg tarpaulin"),
-            "--cfg=tarpaulin"
-        );
-        assert_eq!(
-            deduplicate_flags("-Clink-dead-code -Zinstrument-coverage -C link-dead-code"),
+            dedup("-Clink-dead-code -Zinstrument-coverage -C link-dead-code"),
             "-Clink-dead-code -Zinstrument-coverage"
         );
         assert_eq!(
-            deduplicate_flags("-Clink-dead-code -Zinstrument-coverage -Zinstrument-coverage"),
+            dedup("-Clink-dead-code -Zinstrument-coverage -Zinstrument-coverage"),
             "-Clink-dead-code -Zinstrument-coverage"
         );
         assert_eq!(
-            deduplicate_flags("-Clink-dead-code -Zinstrument-coverage -Cinstrument-coverage"),
+            dedup("-Clink-dead-code -Zinstrument-coverage -Cinstrument-coverage"),
             "-Clink-dead-code -Zinstrument-coverage -Cinstrument-coverage"
         );
 
         assert_eq!(
-            deduplicate_flags("--cfg=tarpaulin --cfg tarpauline --cfg=tarp"),
+            dedup("--cfg=tarpaulin --cfg tarpauline --cfg=tarp"),
             "--cfg=tarpaulin --cfg=tarpauline --cfg=tarp"
         );
         assert_eq!(
-            deduplicate_flags(
-                "-C link-arg=-Wl,--defsym=FIRST=11 -C link-arg=-Wl,--defsym=SECOND=22"
-            ),
+            dedup("-C link-arg=-Wl,--defsym=FIRST=11 -C link-arg=-Wl,--defsym=SECOND=22"),
             "-Clink-arg=-Wl,--defsym=FIRST=11 -Clink-arg=-Wl,--defsym=SECOND=22"
         );
     }
