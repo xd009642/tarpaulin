@@ -3,7 +3,7 @@
 From 2019 onwards, all notable changes to tarpaulin will be documented in this
 file.
 
-## [Unreleased]
+## [0.39.0] - 2026-12-20
 ### Fixed
 - Keep generic function lines with trailing comments or URL strings in coverage
 - Respect `#[cfg_attr(tarpaulin, ignore)]` when including tests in coverage

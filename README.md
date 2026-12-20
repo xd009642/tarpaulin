@@ -36,8 +36,8 @@ Arguments:
   [ARGS]...  Arguments to be passed to the test executables can be used to filter or skip certain tests
 
 Options:
-      --print-rust-flags           Print the RUSTFLAGS options that tarpaulin will compile your program with and exit
-      --print-rustdoc-flags        Print the RUSTDOCFLAGS options that tarpaulin will compile any doctests with and exit
+      --print-rust-flags           Print the CARGO_ENCODED_RUSTFLAGS options that tarpaulin will compile your program with and exit
+      --print-rustdoc-flags        Print the CARGO_ENCODED_RUSTDOCFLAGS options that tarpaulin will compile any doctests with and exit
       --color <WHEN>               Coloring: auto, always, never [possible values: Auto, Always, Never]
       --debug                      Show debug output - this is used for diagnosing issues with tarpaulin
   -v, --verbose                    Show extra output
@@ -61,7 +61,7 @@ Options:
       --profile <NAME>             Build artifacts with the specified profile
       --ignore-tests               Ignore lines of test functions when collecting coverage (default)
       --no-dead-code               Stops tarpaulin from building projects with -Clink-dead-code
-      --instrument-all            Instrument all dependencies as well as project crates (LLVM only)
+      --instrument-all             Instrument all dependencies as well as project crates (LLVM only)
       --include-tests              Include lines of test functions when collecting coverage
       --ignore-panics              Ignore panic macros in tests
       --count                      Counts the number of hits during coverage
@@ -99,7 +99,7 @@ Options:
       --rustflags <FLAGS>          Rustflags to add when building project (can also be set via RUSTFLAGS env var)
       --objects [<objects>...]     Other object files to load which contain information for llvm coverage - must have been compiled with llvm coverage instrumentation (ignored for ptrace)
   -Z [<FEATURES>...]               List of unstable nightly only flags
-  -o, --out [<FMT>...]             Output format of coverage report [possible values: Json, Stdout, Xml, Html, Lcov]
+  -o, --out [<FMT>...]             Output format of coverage report [possible values: Json, Stdout, Xml, Html, Lcov, Markdown]
       --engine <ENGINE>            Coverage tracing backend to use [possible values: Auto, Ptrace, Llvm]
       --output-dir <PATH>          Specify a custom directory to write report files
       --command <CMD>              cargo subcommand to run. So far only test and build are supported [possible values: Test, Build]

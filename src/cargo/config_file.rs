@@ -25,13 +25,9 @@ pub struct CargoTargetRunner {
     pub args: Vec<OsString>,
 }
 
-fn resolve_value(path: &Path, name: &str, value: &cargo_config2::EnvConfigValue) -> Option<String> {
+fn resolve_value(name: &str, value: &cargo_config2::EnvConfigValue) -> Option<String> {
     if value.force || env::var(name).is_err() {
-        if value.relative {
-            Some(path.join(&value.value).display().to_string())
-        } else {
-            Some(value.value.as_os_str().to_string_lossy().to_string())
-        }
+        Some(value.value.as_os_str().to_string_lossy().to_string())
     } else {
         None
     }
@@ -67,9 +63,8 @@ pub fn get_cargo_config(config: &Config) -> CargoConfigFields {
     if let Some(rust_flags) = cargo_config.build.rustdocflags.as_ref() {
         result.rust_doc_flags = rust_flags.flags.clone();
     }
-    let root = config.root();
     for (key, value) in &cargo_config.env {
-        if let Some(value) = resolve_value(&root, key.as_str(), value) {
+        if let Some(value) = resolve_value(key.as_str(), value) {
             result.env_vars.insert(key.to_string(), value);
         }
     }
