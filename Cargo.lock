@@ -955,9 +955,9 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
 name = "llvm_profparser"
-version = "0.16.0"
+version = "0.16.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d8871134ab2d2391ef5985d7dcc15fa6f659bef7649d9755294cbf0ab02d27ad"
+checksum = "478ec0dcdbde00b36b6fd33558ccd079c65563fab5357ec96e9ff5bac1b5e1b4"
 dependencies = [
  "anyhow",
  "flate2",
