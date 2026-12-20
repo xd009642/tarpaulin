@@ -1,3 +1,5 @@
+#![cfg(not(tarpaulin_include))]
+
 use std::{env, io, process::Command};
 
 pub(crate) fn is_active() -> bool {
