@@ -1,0 +1,14 @@
+[package]
+name = "outer"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+other = { path = "other", optional = true }
+
+[features]
+std = []
+weak = ["other?/std"]
+strong = ["other/std"]
+
+[workspace]

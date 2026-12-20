@@ -7,7 +7,6 @@ use cargo_metadata::{Metadata, MetadataCommand};
 #[cfg(feature = "coveralls")]
 use coveralls_api::CiService;
 use glob::Pattern;
-use humantime_serde::deserialize as humantime_serde;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 use std::cell::{Ref, RefCell};
@@ -98,8 +97,11 @@ pub struct Config {
     #[serde(alias = "workspace")]
     pub all: bool,
     /// Duration to wait before a timeout occurs
-    #[serde(deserialize_with = "humantime_serde", rename = "timeout")]
+    #[serde(deserialize_with = "deserialize_duration", rename = "timeout")]
     pub test_timeout: Duration,
+    /// Distinguishes an explicit timeout from the CLI default during merging.
+    #[serde(skip)]
+    timeout_explicit: bool,
     /// Build in release mode
     pub release: bool,
     /// Build the tests only don't run coverage
@@ -194,7 +196,10 @@ pub struct Config {
     /// Flag to include test functions in coverage statistics
     #[serde(rename = "include-tests")]
     include_tests: bool,
-    #[serde(rename = "post-test-delay")]
+    #[serde(
+        rename = "post-test-delay",
+        deserialize_with = "deserialize_optional_duration"
+    )]
     /// Delay after test to collect instrumentation files (LLVM only)
     pub post_test_delay: Option<Duration>,
     /// Other objects that should be included to get counter values from for instrumentation
@@ -266,6 +271,7 @@ impl Config {
             included_files_raw: vec![],
             varargs: vec![],
             test_timeout: default_test_timeout(),
+            timeout_explicit: false,
             release: false,
             all_features: false,
             no_run: false,
@@ -361,7 +367,11 @@ impl From<ConfigArgs> for ConfigWrapper {
             included_files_raw: args.include_files.iter().map(Pattern::to_string).collect(),
             included_files: RefCell::new(args.include_files),
             varargs: args.args,
-            test_timeout: Duration::from_secs(args.timeout.unwrap_or(60)),
+            test_timeout: args
+                .timeout
+                .map(Duration::from_secs)
+                .unwrap_or_else(default_test_timeout),
+            timeout_explicit: args.timeout.is_some(),
             release: args.release,
             no_run: args.no_run,
             locked: args.locked,
@@ -388,15 +398,12 @@ impl From<ConfigArgs> for ConfigWrapper {
         };
         if args.ignore_config {
             Self(vec![args_config])
-        } else if let Some(mut path) = args.config {
-            if path.is_relative() {
-                path = env::current_dir()
-                    .unwrap()
-                    .join(path)
-                    .canonicalize()
-                    .unwrap();
-            }
-            let confs = Config::load_config_file(path);
+        } else if let Some(path) = args.config {
+            let confs = if path.is_relative() {
+                path.canonicalize().and_then(Config::load_config_file)
+            } else {
+                Config::load_config_file(path)
+            };
             Config::get_config_vec(confs, args_config)
         } else if let Some(cfg) = args_config.check_for_configs() {
             let confs = Config::load_config_file(cfg);
@@ -537,6 +544,7 @@ impl Config {
 
     pub fn set_manifest(&mut self, manifest: PathBuf) {
         self.manifest = manifest;
+        self.metadata.take();
     }
 
     pub fn output_dir(&self) -> PathBuf {
@@ -668,7 +676,7 @@ impl Config {
         self.offline |= other.offline;
         self.stderr |= other.stderr;
         if self.manifest != other.manifest && self.manifest == default_manifest() {
-            self.manifest = other.manifest.clone();
+            self.set_manifest(other.manifest.clone());
         }
         for obj in &other.objects {
             if !self.objects.contains(obj) {
@@ -741,8 +749,9 @@ impl Config {
             self.fail_under = other.fail_under;
         }
 
-        if other.test_timeout != default_test_timeout() {
+        if other.timeout_explicit || other.test_timeout != default_test_timeout() {
             self.test_timeout = other.test_timeout;
+            self.timeout_explicit = other.timeout_explicit;
         }
 
         if self.profile.is_none() && other.profile.is_some() {
@@ -999,6 +1008,97 @@ mod tests {
     use crate::args::TarpaulinCli;
 
     use super::*;
+
+    /// An explicit timeout overrides the file even when it equals the CLI default.
+    #[test]
+    fn timeout_precedence() {
+        let default = default_test_timeout().as_secs();
+        for (timeout, expected) in [(None, 600), (Some(default), default), (Some(30), 30)] {
+            let args = TarpaulinCli::parse_from(
+                ["tarpaulin", "--ignore-config"]
+                    .into_iter()
+                    .map(String::from)
+                    .chain(timeout.map(|s| format!("--timeout={s}"))),
+            );
+            let cli = ConfigWrapper::from(args.config).0.remove(0);
+            let sections = Config::parse_config_toml("[tests]\ntimeout = '10m'");
+            let merged = Config::get_config_vec(sections, cli);
+            assert_eq!(merged.0[0].test_timeout, Duration::from_secs(expected));
+        }
+    }
+
+    /// Metadata from the first project must not determine a new project's root.
+    #[test]
+    fn changing_manifest_refreshes_metadata() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let other = root.join("tests/data/simple_project");
+        let mut config = Config::default();
+        assert_eq!(config.root(), root);
+        let target = root.join("target");
+        config.set_target_dir(target.clone());
+
+        let manifest = other.join("Cargo.toml");
+        let mut merged = config.clone();
+        merged.merge(&Config::with_manifest(manifest.clone()));
+        config.set_manifest(manifest);
+
+        assert_eq!(config.root(), other);
+        assert_eq!(merged.root(), other);
+        assert_eq!(config.target_dir(), target);
+    }
+
+    /// A missing config falls back to CLI options regardless of how the path is written.
+    #[test]
+    fn missing_config_uses_cli_options() {
+        let dir = tempfile::tempdir_in(".").expect("create empty directory");
+        let relative =
+            Path::new(dir.path().file_name().expect("directory name")).join("missing.toml");
+        let absolute = env::current_dir()
+            .expect("current directory")
+            .join(&relative);
+        for path in [relative, absolute] {
+            let mut args = TarpaulinCli::parse_from(["tarpaulin", "--release"]);
+            args.config.config = Some(path);
+            let configs = ConfigWrapper::from(args.config).0;
+            assert_eq!(configs.len(), 1);
+            assert!(configs[0].release);
+            assert!(configs[0].config.is_none());
+        }
+    }
+
+    /// Config accepts its own serialised defaults and keeps subsecond timeouts.
+    #[test]
+    fn config_json_round_trip() {
+        let mut config = Config::default();
+        for timeout in [config.test_timeout, Duration::from_millis(250)] {
+            config.test_timeout = timeout;
+            let json = serde_json::to_string(&config).expect("serialise config");
+            let parsed: Config = serde_json::from_str(&json).expect("read serialised config");
+            assert_eq!(parsed.test_timeout, timeout);
+            #[cfg(feature = "coveralls")]
+            assert_eq!(parsed.ci_tool, None);
+        }
+    }
+
+    /// Both duration settings accept CLI seconds, duration strings and structured values.
+    #[test]
+    fn duration_formats() {
+        for (value, expected) in [
+            ("3", Duration::from_secs(3)),
+            ("0", Duration::ZERO),
+            ("'250ms'", Duration::from_millis(250)),
+            ("{ secs = 2, nanos = 1 }", Duration::new(2, 1)),
+        ] {
+            let input =
+                format!("[tests]\nrelease = true\ntimeout = {value}\npost-test-delay = {value}");
+            let sections = Config::parse_config_toml(&input).expect("parse timeout and delay");
+            assert_eq!(sections[0].test_timeout, expected);
+            assert_eq!(sections[0].post_test_delay, Some(expected));
+            assert!(sections[0].release);
+        }
+        assert!(Config::parse_config_toml("[tests]\ntimeout = -1").is_err());
+        assert!(Config::parse_config_toml("[tests]\npost-test-delay = -1").is_err());
+    }
 
     #[test]
     fn is_root_absolute() {

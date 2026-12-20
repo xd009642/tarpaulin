@@ -3219,3 +3219,355 @@ fn get_function_names() {
 
     assert_eq!(functions, &expected_fns);
 }
+
+/// Wrapping literal arguments must keep the call itself coverable, while
+/// the literal lines still need no separate coverage.
+#[test]
+fn multiline_calls_keep_the_callee() {
+    let lines = analyse_source(
+        "fn f() {
+        work(
+            1,
+            2,
+        );
+        work(
+            value(),
+            2,
+        );
+    }",
+    );
+    assert!(!lines.should_ignore(2));
+    assert!(lines.should_ignore(3));
+    assert!(lines.should_ignore(4));
+    assert!(!lines.should_ignore(6));
+    assert!(!lines.should_ignore(7));
+    assert!(lines.should_ignore(8));
+}
+
+/// A disabled `if` must not hide the reachable statement that follows it,
+/// even when both branches of the disabled expression diverge.
+#[test]
+fn excluded_if_respects_cfg() {
+    for body in ["work()", "unreachable!()"] {
+        let lines = analyse_source(&format!(
+            "fn f() {{
+            #[cfg(not(tarpaulin_include))]
+            if condition() {{
+                {body}
+            }} else {{
+                {body}
+            }}
+            work();
+        }}"
+        ));
+        for line in 2..=7 {
+            assert!(lines.should_ignore(line), "line {line}");
+        }
+        assert!(!lines.should_ignore(8));
+    }
+}
+
+/// An uninstrumented loop header can share a line with an instrumented
+/// binding or call. Only the standalone header should be ignored.
+#[test]
+fn loop_headers_with_other_code_keep_coverage() {
+    let lines = analyse_source(
+        "fn f<T>(input: Option<T>) {
+        match input {
+            Some(x) => loop {
+                work(&x);
+            },
+            None => {}
+        }
+        let value = loop {
+            break 42;
+        };
+        work(value); loop {
+            break;
+        }
+        loop {
+            break;
+        }
+    }",
+    );
+    for line in [3, 8, 11] {
+        assert!(lines.is_force_covered(line), "line {line}");
+    }
+    assert!(lines.should_ignore(14));
+}
+
+/// Wrapping a match in a constructor or method argument must keep its
+/// successful arm coverable and exclude the unreachable fallback.
+#[test]
+fn match_arms_in_call_arguments() {
+    for callee in ["Ok", "out.push"] {
+        let lines = analyse_source(&format!(
+            "fn f(x: u32) {{
+            {callee}(match x {{
+                0 => work(),
+                _ => unreachable!(),
+            }});
+            {callee}(match x {{ 0 => work(), _ => unreachable!() }});
+        }}"
+        ));
+        assert!(!lines.should_ignore(2));
+        assert!(!lines.should_ignore(3));
+        assert!(lines.should_ignore(4));
+        assert!(!lines.should_ignore(6));
+    }
+}
+
+/// Nested fields, continued expressions and struct updates can all call
+/// functions. Plain values still need no separate coverage.
+#[test]
+fn struct_literals_keep_computed_values() {
+    let lines = analyse_source(
+        "fn f() -> Outer {
+        Outer {
+            inner: Inner {
+                x: foo(),
+                y: 1,
+            },
+            sum: foo()
+                + bar(),
+            ..Default::default()
+        }
+    }",
+    );
+    for line in [4, 7, 8, 9] {
+        assert!(!lines.should_ignore(line), "line {line}");
+    }
+    assert!(lines.should_ignore(5));
+}
+
+/// A multiline signature can end on the first statement's line. Wrapping
+/// the arguments or adding a where clause must not hide the body.
+#[test]
+fn function_body_on_final_signature_line() {
+    let lines = analyse_source(
+        "fn add(
+        a: u32,
+    ) -> u32 { a + 1 }
+    fn make<T>() -> T
+    where T: Default { T::default() }
+    fn normal(
+        a: u32,
+    ) -> u32 {
+        a + 1
+    }",
+    );
+    for line in [3, 5, 9] {
+        assert!(!lines.should_ignore(line), "line {line}");
+    }
+    assert!(lines.is_force_covered(5));
+    for line in [2, 7, 8] {
+        assert!(lines.should_ignore(line), "line {line}");
+    }
+}
+
+/// First-line filtering must preserve function entry points regardless of
+/// indentation, modifiers or an enclosing impl, while skipping a header.
+#[test]
+fn first_line_with_function_code() {
+    let dir = tempfile::tempdir().expect("create test source directory");
+    let path = dir.path().join("lib.rs");
+    for (source, ignored) in [
+        ("async fn f() { work() }", false),
+        ("const fn f() -> u8 { 1 }", false),
+        ("unsafe fn f() { work() }", false),
+        ("impl S { fn f(&self) { work() } }", false),
+        ("    pub fn f() { work() }", false),
+        ("// header\nfn f() { work() }", true),
+    ] {
+        std::fs::write(&path, source).expect("write source");
+        let mut analysis = SourceAnalysis::new();
+        analysis.analyse_package(&path, dir.path(), &Config::default(), &mut HashSet::new());
+        assert_eq!(analysis.lines[&path].should_ignore(1), ignored, "{source}");
+    }
+}
+
+/// Both binary and library roots resolve nested modules relative to
+/// their directory. An ordinary module introduces its own directory.
+#[test]
+fn nested_modules_under_binary_root() {
+    let config = Config::default();
+    let file_contents = "#[cfg(test)] mod tests { mod helper; }";
+    let file = parse_file(file_contents).expect("parse module declarations");
+    for (root, expected) in [
+        ("src/main.rs", "src/tests/helper.rs"),
+        ("src/lib.rs", "src/tests/helper.rs"),
+        ("src/other.rs", "src/other/tests/helper.rs"),
+    ] {
+        let ctx = Context {
+            config: &config,
+            file_contents,
+            file: Path::new(root),
+            ignore_mods: RefCell::default(),
+            symbol_stack: RefCell::default(),
+        };
+        SourceAnalysis::new().process_items(&file.items, &ctx);
+        assert!(
+            ctx.ignore_mods.borrow().contains(Path::new(expected)),
+            "{root}"
+        );
+    }
+}
+
+/// A module can have both a source file and a directory of children.
+/// Excluding the module must skip both, without swallowing its siblings.
+#[test]
+fn excluded_module_with_child_directory() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/excluded_module/src");
+    for include in [false, true] {
+        let mut config = Config::default();
+        config.set_include_tests(include);
+        let mut filtered = HashSet::new();
+        SourceAnalysis::new().analyse_package(&root.join("lib.rs"), &root, &config, &mut filtered);
+        assert_eq!(filtered.contains(&root.join("tests.rs")), !include);
+        assert_eq!(filtered.contains(&root.join("tests/helper.rs")), !include);
+        assert!(!filtered.contains(&root.join("lib.rs")));
+    }
+}
+
+/// A crate-level exclusion on the library only applies to its modules,
+/// even when other crate roots share the source directory.
+#[test]
+fn excluded_library_keeps_binary_roots() {
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/excluded_library/Cargo.toml");
+    let config = Config::with_manifest(manifest);
+    let analysis = SourceAnalysis::get_analysis(&config);
+    // The source walker uses Cargo's root without the Windows verbatim prefix.
+    let src = config.root().join("src");
+    for binary in ["main.rs", "bin/tool.rs"] {
+        assert!(
+            !analysis.lines[&src.join(binary)].should_ignore(1),
+            "{binary}"
+        );
+    }
+    assert!(analysis.lines[&src.join("lib.rs")].should_ignore(2));
+    assert!(analysis.lines[&src.join("internal.rs")].should_ignore(1));
+}
+
+/// A strong dependency reference enables the optional dependency. Neither
+/// form imports the dependency's feature into the current package.
+#[test]
+fn dependency_features_stay_scoped() {
+    let manifest =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/dependency_features/Cargo.toml");
+    let mut config = Config::with_manifest(manifest);
+    let lib = config.root().join("src/lib.rs");
+    for feature in ["strong", "weak", "outer/std", "other/std"] {
+        config.features = Some(feature.into());
+        let analysis = SourceAnalysis::get_analysis(&config);
+        let lines = &analysis.lines[&lib];
+        assert_eq!(lines.should_ignore(3), feature != "outer/std", "{feature}");
+        assert_eq!(
+            lines.should_ignore(7),
+            !matches!(feature, "strong" | "other/std"),
+            "{feature}"
+        );
+    }
+}
+
+/// Function gates use the package's resolved local features. Unknown
+/// target predicates alone cannot rule a function out.
+#[test]
+fn cfg_feature_functions_follow_enabled_features() {
+    let path = feature_gated_module_root().join("src/lib.rs");
+    let file_contents = r#"#[cfg(feature = "feature_c")]
+        fn gated() { work() }
+        #[cfg(not(feature = "feature_c"))]
+        fn inverse() { work() }
+        #[cfg(any(feature = "feature_c", unix))]
+        fn uncertain() { work() }"#;
+    let file = parse_file(file_contents).expect("parse gated functions");
+    for features in [None, Some("feature_a")] {
+        let config = feature_config(features, true, false);
+        let ctx = Context {
+            config: &config,
+            file_contents,
+            file: &path,
+            ignore_mods: RefCell::default(),
+            symbol_stack: RefCell::default(),
+        };
+        let mut analysis = SourceAnalysis::new();
+        analysis.process_items(&file.items, &ctx);
+        let lines = &analysis.lines[&path];
+        assert_eq!(lines.should_ignore(2), features.is_none());
+        assert_eq!(lines.should_ignore(4), features.is_some());
+        assert!(!lines.should_ignore(6));
+    }
+}
+
+/// The documented conditional test exclusion only applies with the
+/// tarpaulin cfg enabled. Running ignored tests includes the body again.
+#[test]
+fn conditional_test_ignore() {
+    let source = "#[test]
+        #[cfg_attr(tarpaulin, ignore)]
+        fn conditional() {
+            work()
+        }
+        #[test]
+        #[ignore]
+        fn unconditional() {
+            work()
+        }";
+    for avoid in [false, true] {
+        for run_ignored in [false, true] {
+            let mut config = Config::default();
+            config.set_include_tests(true);
+            config.avoid_cfg_tarpaulin = avoid;
+            config.run_ignored = run_ignored;
+            let lines = analyse_source_with_config(source, &config);
+            assert_eq!(lines.should_ignore(4), !avoid && !run_ignored);
+            assert_eq!(lines.should_ignore(9), !run_ignored);
+        }
+    }
+}
+
+/// Library callers can supply just a span or a token stream. Explicit
+/// line exclusions must still win when there is no source text.
+#[test]
+fn force_cover_without_source_text() {
+    let source = "fn f() {\n    first();\n    second();\n}";
+    let function: ItemFn = parse_str(source).expect("parse function");
+    for contents in [None, Some(source)] {
+        let mut span = LineAnalysis::default();
+        let mut tokens = LineAnalysis::default();
+        span.add_to_ignore([2]);
+        tokens.add_to_ignore([2]);
+        span.cover_span(function.block.span(), contents);
+        tokens.cover_token_stream(function.block.to_token_stream(), contents);
+        for lines in [span, tokens] {
+            assert!(!lines.is_force_covered(2));
+            assert!(lines.is_force_covered(3));
+        }
+    }
+}
+
+/// Comments have no tokens of their own. Neither a trailing comment nor
+/// a comment marker inside a string should hide executable tokens.
+#[test]
+fn force_cover_code_with_comment_markers() {
+    let lines = analyse_source(
+        r#"fn f<T>() {
+        work(); // note
+        let url = "https://example.com";
+        work(); /* note */
+        let glob = "dir/*";
+        work(); /* start
+           /* nested */
+           end */ work();
+        // standalone
+        /* standalone */
+    }"#,
+    );
+    for line in [2, 3, 4, 5, 6, 8] {
+        assert!(lines.is_force_covered(line), "line {line}");
+    }
+    for line in [7, 9, 10] {
+        assert!(!lines.is_force_covered(line), "line {line}");
+    }
+}

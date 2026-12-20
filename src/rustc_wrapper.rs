@@ -1,8 +1,14 @@
+#![cfg(not(tarpaulin_include))]
+
 use std::{env, io, process::Command};
 
 pub(crate) fn is_active() -> bool {
     env::var_os("__TARPAULIN_COVERAGE_FLAGS").is_some()
-        && env::args_os().nth(1).is_some_and(|arg| arg != "tarpaulin")
+        // Tests inherit the wrapper environment. Cargo passes a compiler path
+        // first, whereas a nested CLI invocation can start with an option.
+        && env::args_os().nth(1).is_some_and(|arg| {
+            arg != "tarpaulin" && arg != "help" && !arg.as_encoded_bytes().starts_with(b"-")
+        })
 }
 
 pub(crate) fn run() -> io::Result<()> {
