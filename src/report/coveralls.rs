@@ -30,7 +30,6 @@ fn get_git_info(manifest_path: &Path) -> Result<GitInfo, String> {
         Some(str) => Ok(str.to_string()),
         None => Err("string is not valid utf-8".to_string()),
     };
-    let branch_name = get_string(branch_name)?;
     let commit = repo
         .head()
         .unwrap()
@@ -42,10 +41,7 @@ fn get_git_info(manifest_path: &Path) -> Result<GitInfo, String> {
 
     let mut remotes = vec![];
     if let Ok(remote_names) = repo.remotes() {
-        for name in remote_names.into_iter().filter_map(|x| x.ok()) {
-            let Some(name) = name else {
-                continue;
-            };
+        for name in remote_names.iter().filter_map(Result::ok) {
             if let Ok(url) = repo.find_remote(name) {
                 if let Ok(url) = url.url() {
                     remotes.push(Remote {
@@ -65,7 +61,7 @@ fn get_git_info(manifest_path: &Path) -> Result<GitInfo, String> {
             committer_email: get_string(committer.email().ok())?,
             message: get_string(commit.message().ok())?,
         },
-        branch: branch_name,
+        branch: branch_name.to_string(),
         remotes,
     })
 }
