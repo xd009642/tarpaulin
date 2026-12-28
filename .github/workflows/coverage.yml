@@ -5,6 +5,10 @@ on:
       - "*"
 env:
   RUST_BACKTRACE: 1
+
+permissions:
+  contents: read
+
 jobs:
   coverage:
     runs-on: ubuntu-latest
@@ -16,8 +20,10 @@ jobs:
           - x86_64-unknown-linux-gnu
       fail-fast: false
     steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@master
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: ${{ matrix.version }}
       - name: install wasm coverage test dependencies
