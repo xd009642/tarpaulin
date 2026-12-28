@@ -33,13 +33,13 @@ chrono = { version = "0.4", features = ["clock", "std"] }
 clap = { version = "4.4.0", features = ["derive"] }
 coveralls-api = { version = "0.7.1", optional = true }
 gimli = { version = "0.34.0", default-features = false, features = ["read", "std"] }
-git2 =  { version = "0.21", optional = true }
+git2 =  { version = "0.22", optional = true }
 humantime-serde = "1"
 indexmap = { version = "2.15.0", features = ["serde"] }
 llvm_profparser = { version = "0.16",  default-features = false }
 object = "0.41"
 proc-macro2 = { version = "1.0", features = ["span-locations"] }
-quick-xml = "0.42"
+quick-xml = "0.43"
 quote = "1.0"
 regex = "1.12"
 rustc-demangle = "0.1.27"
